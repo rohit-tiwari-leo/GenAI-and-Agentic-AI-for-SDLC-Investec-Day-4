@@ -1,0 +1,10 @@
+<Router AppAssembly="typeof(Program).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="routeData" />
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+    <NotFound>
+        <PageTitle>Not found | Investec Agentic SDLC</PageTitle>
+        <main class="shell"><h1>Page not found</h1><a href="/">Return to workflow</a></main>
+    </NotFound>
+</Router>

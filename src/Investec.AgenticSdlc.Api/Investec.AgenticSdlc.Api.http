@@ -1,0 +1,6 @@
+@Investec.AgenticSdlc.Api_HostAddress = http://localhost:5258
+
+GET {{Investec.AgenticSdlc.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

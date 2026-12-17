@@ -1,0 +1,255 @@
+@page "/"
+@inject IHttpClientFactory HttpClientFactory
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<PageTitle>Engineering workflow | Investec</PageTitle>
+
+<main class="shell">
+    <header class="topbar">
+        <div class="brand-mark">I</div>
+        <div><div class="brand-name">INVESTEC <span>ENGINEERING</span></div><div class="brand-caption">Agentic SDLC · Day 4 · Phase 1</div></div>
+        <div class="connection"><span class="connection-dot"></span> LOCAL DEMO</div>
+    </header>
+
+    <section class="hero">
+        <div class="eyebrow">ENGINEERING WORKFLOW</div>
+        <h1>Start with the<br /><span>requirement agent.</span></h1>
+        <p>Enter an Azure DevOps work item ID. The orchestrator retrieves the story, then invokes the Requirement Analysis agent and validates its structured result.</p>
+    </section>
+
+    <section class="workspace">
+        <div class="input-panel">
+            <label for="workItem">AZURE DEVOPS WORK ITEM</label>
+            <div class="input-row">
+                <span class="input-prefix">#</span>
+                <input id="workItem" type="text" inputmode="numeric" @bind="WorkItemId" @bind:event="oninput" placeholder="e.g. 4" disabled="@IsRunning" />
+                <button class="run-button" @onclick="StartWorkflow" disabled="@(IsRunning || string.IsNullOrWhiteSpace(WorkItemId))">
+                    @if (IsRunning) { <span class="spinner"></span><span>Running</span> }
+                    else { <span>Run workflow</span><span class="arrow">→</span> }
+                </button>
+            </div>
+            <div class="input-hint">This phase runs one agent only. No repository changes or DevOps updates are made.</div>
+            @if (!string.IsNullOrWhiteSpace(ErrorMessage))
+            {
+                <div class="error-box" role="alert"><strong>Workflow error</strong><div>@ErrorMessage</div></div>
+            }
+        </div>
+
+        <div class="agent-panel">
+            <div class="section-heading"><div><div class="eyebrow">ORCHESTRATOR</div><h2>Agent sequence</h2></div><span class="sequence-label">1 AGENT · PHASE 1</span></div>
+            <div class="agent-list">
+                @{ var status = GetAgentStatus(); }
+                <div class="agent-row">
+                    <div class="agent-number">01</div>
+                    <div class="agent-icon">◎</div>
+                    <div class="agent-copy"><strong>Requirement Analysis</strong><span>Clarifies the story, scope, and acceptance criteria</span></div>
+                    <span class="status @status.Css"><i></i>@status.Label</span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    @if (Workflow is not null)
+    {
+        <section class="result-panel">
+            <div class="result-heading">
+                <div><div class="eyebrow">WORK ITEM #@Workflow.WorkItemId</div><h2>@Workflow.StateLabel</h2></div>
+                <span class="workflow-id">@Workflow.WorkflowId.ToString("N")[..8].ToUpperInvariant()</span>
+            </div>
+            <p class="result-message">@Workflow.Message</p>
+            @if (Workflow.WorkItem is not null)
+            {
+                <div class="work-item-summary">
+                    <div class="eyebrow">FETCHED FROM AZURE DEVOPS</div>
+                    <h3>@Workflow.WorkItem.Title</h3>
+                    <div class="work-item-meta">@Workflow.WorkItem.Type · @Workflow.WorkItem.State</div>
+                    @if (!string.IsNullOrWhiteSpace(Workflow.WorkItem.Description)) { <p>@Workflow.WorkItem.Description</p> }
+                    @if (!string.IsNullOrWhiteSpace(Workflow.WorkItem.AcceptanceCriteria)) { <p><strong>Acceptance criteria</strong><br />@Workflow.WorkItem.AcceptanceCriteria</p> }
+                </div>
+            }
+            @if (Workflow.Requirement is not null)
+            {
+                <div class="work-item-summary">
+                    <div class="eyebrow">REQUIREMENT ANALYSIS RESULT</div>
+                    <h3>@Workflow.Requirement.Summary</h3>
+                    <p>@Workflow.Requirement.BusinessObjective</p>
+                    <p><strong>Scope</strong></p>
+                    <ul>@foreach (var scopeItem in Workflow.Requirement.Scope) { <li>@scopeItem</li> }</ul>
+                    @if (Workflow.Requirement.AcceptanceCriteria.Count > 0)
+                    {
+                        <p><strong>Acceptance criteria</strong></p>
+                        <ul>@foreach (var criterion in Workflow.Requirement.AcceptanceCriteria) { <li>@criterion.Description</li> }</ul>
+                    }
+                </div>
+            }
+            @if (Workflow.Transitions.Count > 0)
+            {
+                <div class="timeline">
+                    @foreach (var transition in Workflow.Transitions)
+                    {
+                        <div class="timeline-event"><span class="timeline-check">✓</span><span>@transition.NewState</span><time>@transition.TimeLabel</time></div>
+                    }
+                </div>
+            }
+        </section>
+    }
+
+    <footer><span>INVESTEC · AGENTIC SDLC · DAY 4</span><span>Azure DevOps <b>↔</b> .NET Orchestrator <b>↔</b> Requirement Analysis Agent</span></footer>
+</main>
+
+@code {
+    private string WorkItemId { get; set; } = "4";
+    private bool IsRunning { get; set; }
+    private string? ErrorMessage { get; set; }
+    private WorkflowView? Workflow { get; set; }
+    private CancellationTokenSource? _pollCancellation;
+
+    private async Task StartWorkflow()
+    {
+        ErrorMessage = null;
+        Workflow = null;
+        if (!int.TryParse(WorkItemId, out var id) || id <= 0)
+        {
+            ErrorMessage = "Enter a valid positive Azure DevOps work item ID.";
+            return;
+        }
+
+        IsRunning = true;
+        StateHasChanged();
+        try
+        {
+            var client = HttpClientFactory.CreateClient();
+            client.BaseAddress = new Uri(Navigation.BaseUri);
+            using var response = await client.PostAsJsonAsync("api/workflows/start", new { workItemId = WorkItemId });
+            if (!response.IsSuccessStatusCode)
+            {
+                ErrorMessage = await ReadError(response);
+                IsRunning = false;
+                return;
+            }
+
+            var started = await response.Content.ReadFromJsonAsync<WorkflowStarted>();
+            if (started is null || started.WorkflowId == Guid.Empty)
+                throw new InvalidOperationException("The orchestrator did not return a workflow ID.");
+
+            _pollCancellation?.Cancel();
+            _pollCancellation?.Dispose();
+            _pollCancellation = new CancellationTokenSource();
+            await PollWorkflow(client, started.WorkflowId, _pollCancellation.Token);
+        }
+        catch (OperationCanceledException) when (_pollCancellation?.IsCancellationRequested == true) { }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        finally
+        {
+            IsRunning = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task PollWorkflow(HttpClient client, Guid workflowId, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            using var response = await client.GetAsync($"api/workflows/{workflowId}", cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                ErrorMessage = await ReadError(response);
+                return;
+            }
+
+            var data = await response.Content.ReadFromJsonAsync<WorkflowStatus>(cancellationToken);
+            if (data is null) throw new InvalidOperationException("The orchestrator returned an empty workflow status.");
+            Workflow = WorkflowView.From(data);
+            await InvokeAsync(StateHasChanged);
+
+            if (Workflow.IsTerminal) return;
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+        }
+    }
+
+    private AgentStatus GetAgentStatus()
+    {
+        if (Workflow is null)
+            return IsRunning ? new("Running", "active") : new("Waiting", "waiting");
+
+        var state = Workflow.State;
+        if (state == EngineeringWorkflowState.Failed)
+            return Workflow.CompletedAgentCount == 1 ? new("Complete", "complete") : new("Failed", "failed");
+        return Workflow.CompletedAgentCount > 0 ? new("Complete", "complete") : new("Waiting", "waiting");
+    }
+
+    private static async Task<string> ReadError(HttpResponseMessage response)
+    {
+        var body = await response.Content.ReadAsStringAsync();
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(body);
+            if (json.RootElement.TryGetProperty("detail", out var detail)) return detail.GetString() ?? "The request failed.";
+            if (json.RootElement.TryGetProperty("error", out var error)) return error.GetString() ?? "The request failed.";
+            if (json.RootElement.TryGetProperty("title", out var title)) return title.GetString() ?? "The request failed.";
+        }
+        catch (System.Text.Json.JsonException) { }
+        return string.IsNullOrWhiteSpace(body) ? $"Request failed ({(int)response.StatusCode})." : body;
+    }
+
+    public void Dispose()
+    {
+        _pollCancellation?.Cancel();
+        _pollCancellation?.Dispose();
+    }
+
+    private sealed record WorkflowStarted(Guid WorkflowId);
+    private sealed record AgentStatus(string Label, string Css);
+    private sealed record WorkflowStatus(Guid InstanceId, string WorkItemId, EngineeringWorkflowState CurrentState,
+        IReadOnlyList<WorkflowTransition> TransitionHistory, EngineeringWorkflowWorkItem? WorkItem = null,
+        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement = null);
+    private sealed record EngineeringWorkflowWorkItem(string WorkItemId, string Content, bool SensitiveContentRedacted,
+        string Title, string Type, string State, string Description, string AcceptanceCriteria);
+    private sealed record WorkflowTransition(DateTimeOffset Timestamp, EngineeringWorkflowState NewState, string Reason)
+    {
+        public string TimeLabel => Timestamp.ToLocalTime().ToString("HH:mm:ss");
+    }
+    private sealed record WorkflowView(Guid WorkflowId, string WorkItemId, EngineeringWorkflowState State,
+        int CompletedAgentCount, IReadOnlyList<WorkflowTransition> Transitions, EngineeringWorkflowWorkItem? WorkItem,
+        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement)
+    {
+        public string StateLabel => State switch
+        {
+            EngineeringWorkflowState.AwaitingRequirementReview => "Requirement analysis complete",
+            EngineeringWorkflowState.Failed => "Workflow needs attention",
+            _ => State.ToString()
+        };
+        public bool IsTerminal => State is EngineeringWorkflowState.AwaitingRequirementReview or EngineeringWorkflowState.AwaitingSpecificationApproval
+            or EngineeringWorkflowState.AwaitingDeliveryApproval or EngineeringWorkflowState.ReadyForPullRequest
+            or EngineeringWorkflowState.Rejected or EngineeringWorkflowState.Failed;
+        public string Message => State switch
+        {
+            EngineeringWorkflowState.AwaitingRequirementReview => "The work item was retrieved and the Requirement Analysis agent returned a validated result. Review it before adding the next agent.",
+            EngineeringWorkflowState.Failed => Transitions.LastOrDefault()?.Reason ?? "The workflow failed. Review the server output for details.",
+            _ => "The orchestrator is progressing through the agent sequence."
+        };
+        public static WorkflowView From(WorkflowStatus status)
+        {
+            var completed = status.CurrentState switch
+            {
+                EngineeringWorkflowState.Received => 0,
+                EngineeringWorkflowState.RequirementAnalysed => 1,
+                EngineeringWorkflowState.AwaitingRequirementReview => 1,
+                EngineeringWorkflowState.ImpactAnalysed or EngineeringWorkflowState.AwaitingSpecificationApproval => 2,
+                EngineeringWorkflowState.ApprovedForImplementation => 2,
+                EngineeringWorkflowState.ImplementationProposed or EngineeringWorkflowState.BuildAndTestsCompleted => 3,
+                EngineeringWorkflowState.ReviewCompleted or EngineeringWorkflowState.AwaitingDeliveryApproval
+                    or EngineeringWorkflowState.ReadyForPullRequest => 6,
+                EngineeringWorkflowState.Failed => status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.ImpactAnalysed) ? 2
+                    : status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.RequirementAnalysed) ? 1 : 0,
+                _ => 0
+            };
+            return new WorkflowView(status.InstanceId, status.WorkItemId, status.CurrentState, completed,
+                status.TransitionHistory, status.WorkItem, status.Requirement);
+        }
+    }
+}

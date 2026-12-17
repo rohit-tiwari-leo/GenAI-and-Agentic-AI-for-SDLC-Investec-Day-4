@@ -1,0 +1,743 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Investec.AgenticSdlc.Agents;
+
+namespace Investec.AgenticSdlc.Application;
+
+public interface IWorkItemProvider
+{
+    Task<EngineeringWorkflowWorkItem?> GetByIdAsync(
+        string workItemId,
+        CancellationToken cancellationToken);
+}
+
+public interface IEngineeringWorkflowContextProvider
+{
+    Task<EngineeringWorkflowRepositoryContext?> GetContextAsync(
+        EngineeringWorkflowWorkItem workItem,
+        CancellationToken cancellationToken);
+}
+
+public interface IEngineeringWorkflowAgentInvoker
+{
+    Task<RequirementAnalysisResult?> AnalyzeRequirementAsync(
+        EngineeringWorkflowWorkItem workItem,
+        CancellationToken cancellationToken);
+
+    Task<ImpactAnalysisResult?> AnalyzeImpactAsync(
+        RequirementAnalysisResult requirement,
+        EngineeringWorkflowRepositoryContext context,
+        CancellationToken cancellationToken);
+
+    Task<DeveloperAgentProposal?> CreateImplementationProposalAsync(
+        DeveloperAgentInput input,
+        CancellationToken cancellationToken);
+
+    Task<ConventionalCodeReviewReport?> ReviewCodeAsync(
+        ConventionalCodeReviewInput input,
+        CancellationToken cancellationToken);
+
+    Task<AdversarialScenarioReviewReport?> ReviewScenariosAsync(
+        AdversarialScenarioReviewInput input,
+        CancellationToken cancellationToken);
+
+    Task<SecureDevelopmentReviewReport?> ReviewSecurityAsync(
+        SecureDevelopmentReviewInput input,
+        CancellationToken cancellationToken);
+}
+
+public interface IEngineeringWorkflowTestRunner
+{
+    Task<EngineeringWorkflowTestRunResult?> RunConfiguredChecksAsync(
+        EngineeringWorkflowTestRunRequest request,
+        CancellationToken cancellationToken);
+}
+
+public sealed class FoundryEngineeringWorkflowAgentInvoker : IEngineeringWorkflowAgentInvoker
+{
+    private readonly RequirementAnalysisAgent _requirementAgent;
+    private readonly ImpactAnalysisAgent _impactAgent;
+    private readonly DeveloperAgent _developerAgent;
+    private readonly ConventionalCodeReviewAgent _codeReviewAgent;
+    private readonly AdversarialScenarioReviewer _scenarioReviewer;
+    private readonly SecureDevelopmentReviewAgent _securityReviewer;
+
+    public FoundryEngineeringWorkflowAgentInvoker()
+        : this(
+            new RequirementAnalysisAgent(),
+            new ImpactAnalysisAgent(),
+            new DeveloperAgent(),
+            new ConventionalCodeReviewAgent(),
+            new AdversarialScenarioReviewer(),
+            new SecureDevelopmentReviewAgent())
+    {
+    }
+
+    public FoundryEngineeringWorkflowAgentInvoker(
+        RequirementAnalysisAgent requirementAgent,
+        ImpactAnalysisAgent impactAgent,
+        DeveloperAgent developerAgent,
+        ConventionalCodeReviewAgent codeReviewAgent,
+        AdversarialScenarioReviewer scenarioReviewer,
+        SecureDevelopmentReviewAgent securityReviewer)
+    {
+        _requirementAgent = requirementAgent ?? throw new ArgumentNullException(nameof(requirementAgent));
+        _impactAgent = impactAgent ?? throw new ArgumentNullException(nameof(impactAgent));
+        _developerAgent = developerAgent ?? throw new ArgumentNullException(nameof(developerAgent));
+        _codeReviewAgent = codeReviewAgent ?? throw new ArgumentNullException(nameof(codeReviewAgent));
+        _scenarioReviewer = scenarioReviewer ?? throw new ArgumentNullException(nameof(scenarioReviewer));
+        _securityReviewer = securityReviewer ?? throw new ArgumentNullException(nameof(securityReviewer));
+    }
+
+    public async Task<RequirementAnalysisResult?> AnalyzeRequirementAsync(
+        EngineeringWorkflowWorkItem workItem,
+        CancellationToken cancellationToken)
+    {
+        return await _requirementAgent.AnalyzeAsync(
+            workItem.WorkItemId,
+            workItem.Content,
+            cancellationToken);
+    }
+
+    public async Task<ImpactAnalysisResult?> AnalyzeImpactAsync(
+        RequirementAnalysisResult requirement,
+        EngineeringWorkflowRepositoryContext context,
+        CancellationToken cancellationToken)
+    {
+        return await _impactAgent.AnalyzeAsync(
+            requirement,
+            context.RepositoryFiles,
+            context.ApiContracts,
+            context.DependencyMetadata,
+            cancellationToken);
+    }
+
+    public async Task<DeveloperAgentProposal?> CreateImplementationProposalAsync(
+        DeveloperAgentInput input,
+        CancellationToken cancellationToken)
+    {
+        return await _developerAgent.CreateProposalAsync(input, cancellationToken);
+    }
+
+    public async Task<ConventionalCodeReviewReport?> ReviewCodeAsync(
+        ConventionalCodeReviewInput input,
+        CancellationToken cancellationToken)
+    {
+        return await _codeReviewAgent.ReviewAsync(input, cancellationToken);
+    }
+
+    public async Task<AdversarialScenarioReviewReport?> ReviewScenariosAsync(
+        AdversarialScenarioReviewInput input,
+        CancellationToken cancellationToken)
+    {
+        return await _scenarioReviewer.ReviewAsync(input, cancellationToken);
+    }
+
+    public async Task<SecureDevelopmentReviewReport?> ReviewSecurityAsync(
+        SecureDevelopmentReviewInput input,
+        CancellationToken cancellationToken)
+    {
+        return await _securityReviewer.ReviewAsync(input, cancellationToken);
+    }
+}
+
+public sealed class EngineeringWorkflowService
+{
+    private static readonly JsonSerializerOptions ValidationJsonOptions = new()
+    {
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+    };
+
+    private static readonly EngineeringWorkflowActor WorkflowAgent = new()
+    {
+        ActorId = "EngineeringWorkflowService",
+        ActorType = EngineeringWorkflowActorType.Agent
+    };
+
+    private static readonly EngineeringWorkflowActor WorkflowSystem = new()
+    {
+        ActorId = "EngineeringWorkflowService",
+        ActorType = EngineeringWorkflowActorType.System
+    };
+
+    private readonly IWorkItemProvider _workItemProvider;
+    private readonly IEngineeringWorkflowContextProvider _contextProvider;
+    private readonly IEngineeringWorkflowAgentInvoker _agents;
+    private readonly IEngineeringWorkflowTestRunner _testRunner;
+    private readonly EngineeringWorkflowStateMachine _stateMachine;
+    private readonly ConcurrentDictionary<Guid, WorkflowPreparation> _preparations = new();
+    private readonly ConcurrentDictionary<Guid, (EngineeringWorkflowWorkItem WorkItem, RequirementAnalysisResult Requirement)> _requirementResults = new();
+    private readonly ConcurrentDictionary<Guid, byte> _continuationsInProgress = new();
+    private readonly object _continuationSync = new();
+
+    public EngineeringWorkflowService(
+        IWorkItemProvider workItemProvider,
+        IEngineeringWorkflowContextProvider contextProvider,
+        IEngineeringWorkflowAgentInvoker agents,
+        IEngineeringWorkflowTestRunner testRunner,
+        EngineeringWorkflowStateMachine stateMachine)
+    {
+        _workItemProvider = workItemProvider ?? throw new ArgumentNullException(nameof(workItemProvider));
+        _contextProvider = contextProvider ?? throw new ArgumentNullException(nameof(contextProvider));
+        _agents = agents ?? throw new ArgumentNullException(nameof(agents));
+        _testRunner = testRunner ?? throw new ArgumentNullException(nameof(testRunner));
+        _stateMachine = stateMachine ?? throw new ArgumentNullException(nameof(stateMachine));
+    }
+
+    public EngineeringWorkflowInstance GetWorkflow(Guid workflowInstanceId)
+    {
+        return _stateMachine.GetWorkflow(workflowInstanceId);
+    }
+
+    public (EngineeringWorkflowWorkItem WorkItem, RequirementAnalysisResult Requirement)? GetRequirementResult(Guid workflowInstanceId)
+        => _requirementResults.TryGetValue(workflowInstanceId, out var result) ? result : null;
+
+    public async Task<EngineeringWorkflowPreparationResult> StartAsync(
+        string workItemId,
+        CancellationToken cancellationToken = default)
+        => await StartAsync(workItemId, null, cancellationToken);
+
+    public async Task<EngineeringWorkflowPreparationResult> StartAsync(
+        string workItemId,
+        Guid? workflowInstanceId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workItemId);
+        var workflow = _stateMachine.CreateWorkflow(workItemId, workflowInstanceId);
+        var step = "work item retrieval";
+
+        try
+        {
+            var workItem = RequireResult(
+                await _workItemProvider.GetByIdAsync(workItemId, cancellationToken),
+                "The work item provider returned no work item.");
+            ValidateWorkItem(workItem, workItemId);
+
+            step = "requirement analysis";
+            var requirement = RequireResult(
+                await _agents.AnalyzeRequirementAsync(workItem, cancellationToken),
+                "Requirement analysis returned no result.");
+            requirement = RequirementAnalysisAgent.ParseAndValidate(
+                SerializeForValidation(requirement),
+                workItemId);
+            workflow = _stateMachine.Transition(
+                workflow.InstanceId,
+                EngineeringWorkflowState.RequirementAnalysed,
+                WorkflowAgent,
+                "Requirement analysis completed and validated.");
+            workflow = _stateMachine.Transition(
+                workflow.InstanceId,
+                EngineeringWorkflowState.AwaitingRequirementReview,
+                WorkflowAgent,
+                "Requirement analysis is complete. Review the structured result before adding the next agent.");
+
+            _requirementResults[workflow.InstanceId] = (workItem, requirement);
+
+            return new EngineeringWorkflowPreparationResult(workflow, workItem, requirement, null);
+        }
+        catch (Exception failure)
+        {
+            MarkFailed(workflow.InstanceId, step, failure);
+            throw;
+        }
+    }
+
+    public EngineeringWorkflowInstance RecordSpecificationApproval(
+        Guid workflowInstanceId,
+        EngineeringWorkflowActor humanActor,
+        string reason)
+    {
+        return _stateMachine.ApproveSpecification(workflowInstanceId, humanActor, reason);
+    }
+
+    public EngineeringWorkflowInstance RecordHumanRejection(
+        Guid workflowInstanceId,
+        EngineeringWorkflowActor humanActor,
+        string reason)
+    {
+        lock (_continuationSync)
+        {
+            if (_continuationsInProgress.ContainsKey(workflowInstanceId))
+            {
+                throw new InvalidOperationException("Cannot reject a workflow while its approved continuation is running.");
+            }
+
+            var workflow = _stateMachine.Reject(workflowInstanceId, humanActor, reason);
+            _preparations.TryRemove(workflowInstanceId, out _);
+            return workflow;
+        }
+    }
+
+    public EngineeringWorkflowInstance RecordDeliveryApproval(
+        Guid workflowInstanceId,
+        EngineeringWorkflowActor humanActor,
+        string reason)
+    {
+        return _stateMachine.ApproveDelivery(workflowInstanceId, humanActor, reason);
+    }
+
+    public async Task<EngineeringWorkflowCompletionResult> ContinueAfterSpecificationApprovalAsync(
+        Guid workflowInstanceId,
+        CancellationToken cancellationToken = default)
+    {
+        EngineeringWorkflowInstance workflow;
+        lock (_continuationSync)
+        {
+            workflow = _stateMachine.GetWorkflow(workflowInstanceId);
+            if (workflow.CurrentState != EngineeringWorkflowState.ApprovedForImplementation
+                || !workflow.TransitionHistory.Any(transition =>
+                    transition.PreviousState == EngineeringWorkflowState.AwaitingSpecificationApproval
+                    && transition.NewState == EngineeringWorkflowState.ApprovedForImplementation
+                    && transition.ActorType == EngineeringWorkflowActorType.Human))
+            {
+                throw new InvalidOperationException(
+                    "The workflow must have a recorded human specification approval before implementation.");
+            }
+
+            if (!_continuationsInProgress.TryAdd(workflowInstanceId, 0))
+            {
+                throw new InvalidOperationException("Workflow continuation is already in progress.");
+            }
+        }
+
+        var step = "implementation proposal";
+        try
+        {
+            if (!_preparations.TryGetValue(workflowInstanceId, out var preparation))
+            {
+                throw new InvalidOperationException(
+                    "The approved workflow has no in-memory preparation results to continue.");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var developerInput = CreateDeveloperInput(preparation);
+            var proposal = RequireResult(
+                await _agents.CreateImplementationProposalAsync(developerInput, cancellationToken),
+                "Developer agent returned no implementation proposal.");
+            proposal = DeveloperAgent.ParseAndValidate(
+                SerializeForValidation(proposal),
+                developerInput);
+            if (proposal.ProposedFileChanges.Count == 0)
+            {
+                throw new InvalidDataException("Developer agent returned an empty implementation proposal.");
+            }
+
+            workflow = _stateMachine.Transition(
+                workflowInstanceId,
+                EngineeringWorkflowState.ImplementationProposed,
+                WorkflowAgent,
+                "Bounded implementation proposal completed and validated.");
+
+            step = "configured build and test run";
+            var testRequest = new EngineeringWorkflowTestRunRequest(
+                workflowInstanceId,
+                preparation.Context.ApprovedWorkspaceRoot,
+                Array.AsReadOnly(preparation.Context.ConfiguredTestCommands.ToArray()),
+                Array.AsReadOnly(proposal.ProposedFileChanges.ToArray()));
+            var testRun = RequireResult(
+                await _testRunner.RunConfiguredChecksAsync(testRequest, cancellationToken),
+                "The configured test runner returned no result.");
+            ValidateTestRun(testRun, testRequest.ConfiguredCommands);
+            workflow = _stateMachine.Transition(
+                workflowInstanceId,
+                EngineeringWorkflowState.BuildAndTestsCompleted,
+                WorkflowSystem,
+                "Configured build and test commands completed successfully.");
+
+            step = "conventional code review";
+            var codeReviewInput = CreateCodeReviewInput(preparation, proposal);
+            var codeReview = RequireResult(
+                await _agents.ReviewCodeAsync(codeReviewInput, cancellationToken),
+                "Conventional code review returned no result.");
+            codeReview = ConventionalCodeReviewAgent.ParseAndValidate(
+                SerializeForValidation(codeReview),
+                codeReviewInput);
+
+            step = "adversarial scenario review";
+            var scenarioInput = CreateScenarioReviewInput(preparation, proposal);
+            var scenarioReview = RequireResult(
+                await _agents.ReviewScenariosAsync(scenarioInput, cancellationToken),
+                "Adversarial scenario review returned no result.");
+            scenarioReview = AdversarialScenarioReviewer.ParseAndValidate(
+                SerializeForValidation(scenarioReview),
+                scenarioInput);
+
+            step = "secure development review";
+            var securityInput = CreateSecurityReviewInput(preparation, proposal, testRun);
+            var securityReview = RequireResult(
+                await _agents.ReviewSecurityAsync(securityInput, cancellationToken),
+                "Secure development review returned no result.");
+            securityReview = SecureDevelopmentReviewAgent.ParseAndValidate(
+                SerializeForValidation(securityReview),
+                securityInput);
+
+            workflow = _stateMachine.Transition(
+                workflowInstanceId,
+                EngineeringWorkflowState.ReviewCompleted,
+                WorkflowAgent,
+                "All three independent review reports completed and validated.");
+            workflow = _stateMachine.Transition(
+                workflowInstanceId,
+                EngineeringWorkflowState.AwaitingDeliveryApproval,
+                WorkflowAgent,
+                "Complete, separate review reports are ready for human delivery approval.");
+
+            return new EngineeringWorkflowCompletionResult(
+                workflow,
+                proposal,
+                testRun,
+                new EngineeringWorkflowReviewBundle(codeReview, scenarioReview, securityReview));
+        }
+        catch (Exception failure)
+        {
+            MarkFailed(workflowInstanceId, step, failure);
+            throw;
+        }
+        finally
+        {
+            _preparations.TryRemove(workflowInstanceId, out _);
+            _continuationsInProgress.TryRemove(workflowInstanceId, out _);
+        }
+    }
+
+    private void MarkFailed(Guid workflowInstanceId, string step, Exception failure)
+    {
+        try
+        {
+            var workflow = _stateMachine.GetWorkflow(workflowInstanceId);
+            if (workflow.CurrentState is EngineeringWorkflowState.ReadyForPullRequest
+                or EngineeringWorkflowState.Rejected
+                or EngineeringWorkflowState.Failed)
+            {
+                return;
+            }
+
+            _stateMachine.Transition(
+                workflowInstanceId,
+                EngineeringWorkflowState.Failed,
+                WorkflowSystem,
+                $"{step} failed ({failure.GetType().Name}): {failure.Message}");
+        }
+        catch (Exception transitionFailure)
+        {
+            throw new AggregateException(
+                $"Workflow '{workflowInstanceId}' failed during {step}, and could not be marked failed.",
+                failure,
+                transitionFailure);
+        }
+    }
+
+    private static EngineeringWorkflowWorkItem RequireResult(
+        EngineeringWorkflowWorkItem? result,
+        string message)
+    {
+        return result ?? throw new InvalidOperationException(message);
+    }
+
+    private static T RequireResult<T>(T? result, string message)
+        where T : class
+    {
+        return result ?? throw new InvalidOperationException(message);
+    }
+
+    private static void ValidateWorkItem(EngineeringWorkflowWorkItem workItem, string requestedWorkItemId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workItem.WorkItemId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workItem.Content);
+        if (!string.Equals(workItem.WorkItemId, requestedWorkItemId, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("Work item provider returned an item with a different ID.");
+        }
+
+        if (!workItem.SensitiveContentRedacted)
+        {
+            throw new InvalidOperationException("Work item content must be redacted before agent analysis.");
+        }
+    }
+
+    private static void ValidateRepositoryContext(EngineeringWorkflowRepositoryContext context)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(context.ApprovedWorkspaceRoot);
+        if (!Path.IsPathRooted(context.ApprovedWorkspaceRoot))
+        {
+            throw new InvalidDataException("Approved workspace root must be an absolute path.");
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(context.ApprovedTaskScope);
+        ArgumentException.ThrowIfNullOrWhiteSpace(context.CodingStandards);
+        ArgumentException.ThrowIfNullOrWhiteSpace(context.SecurityRequirements);
+        ArgumentException.ThrowIfNullOrWhiteSpace(context.ProposedWorkflow);
+        if (!context.SensitiveContextRedacted)
+        {
+            throw new InvalidOperationException("Repository context must be redacted before agent analysis.");
+        }
+
+        ValidateTextList(context.ApprovedFilePaths, "ApprovedFilePaths", requireItems: true);
+        ValidateTextList(context.ExplicitlyApprovedRestrictedPaths, "ExplicitlyApprovedRestrictedPaths");
+        ValidateTextList(context.ApiContracts, "ApiContracts");
+        ValidateTextList(context.DependencyMetadata, "DependencyMetadata");
+        ValidateTextList(context.ImportantTransactionNames, "ImportantTransactionNames");
+        ValidateTextList(context.ConfiguredTestCommands, "ConfiguredTestCommands", requireItems: true);
+
+        if (context.RepositoryFiles is null
+            || context.ArchitectureContext is null
+            || context.OperationalEvidence is null
+            || context.AdditionalSecurityContext is null)
+        {
+            throw new ArgumentException("Repository context collections cannot be null.");
+        }
+
+        foreach (var file in context.RepositoryFiles)
+        {
+            if (file is null
+                || string.IsNullOrWhiteSpace(file.FilePath)
+                || string.IsNullOrWhiteSpace(file.Content)
+                || file.Symbols is null
+                || file.Symbols.Any(string.IsNullOrWhiteSpace))
+            {
+                throw new ArgumentException("Repository context contains an invalid file.");
+            }
+        }
+
+        ValidateSourceContext(context.ArchitectureContext, "ArchitectureContext");
+        ValidateSourceContext(context.OperationalEvidence, "OperationalEvidence");
+        foreach (var additional in context.AdditionalSecurityContext)
+        {
+            if (additional is null
+                || string.IsNullOrWhiteSpace(additional.Reference)
+                || string.IsNullOrWhiteSpace(additional.Content))
+            {
+                throw new ArgumentException("Additional security context contains an invalid item.");
+            }
+        }
+    }
+
+    private static void ValidateSourceContext(
+        IReadOnlyCollection<AdversarialSourceContext> contexts,
+        string fieldName)
+    {
+        foreach (var context in contexts)
+        {
+            if (context is null
+                || string.IsNullOrWhiteSpace(context.Reference)
+                || string.IsNullOrWhiteSpace(context.Content))
+            {
+                throw new ArgumentException($"{fieldName} contains an invalid item.");
+            }
+        }
+    }
+
+    private static void ValidateTextList(
+        IReadOnlyCollection<string>? values,
+        string fieldName,
+        bool requireItems = false)
+    {
+        if (values is null
+            || values.Any(string.IsNullOrWhiteSpace)
+            || (requireItems && values.Count == 0))
+        {
+            throw new ArgumentException($"{fieldName} must contain non-empty values.");
+        }
+    }
+
+    private static DeveloperAgentInput CreateDeveloperInput(WorkflowPreparation preparation)
+    {
+        var context = preparation.Context;
+        return new DeveloperAgentInput
+        {
+            ApprovedWorkspaceRoot = context.ApprovedWorkspaceRoot,
+            ApprovedTaskScope = context.ApprovedTaskScope,
+            ApprovedFilePaths = context.ApprovedFilePaths.ToList(),
+            ExplicitlyApprovedRestrictedPaths = context.ExplicitlyApprovedRestrictedPaths.ToList(),
+            SensitiveContextRedacted = context.SensitiveContextRedacted,
+            ApprovedRequirement = preparation.Requirement,
+            ApprovedImpactAnalysis = preparation.Impact,
+            RepositorySourceContext = context.RepositoryFiles.ToList(),
+            CodingStandards = context.CodingStandards,
+            SecurityRequirements = context.SecurityRequirements
+        };
+    }
+
+    private static ConventionalCodeReviewInput CreateCodeReviewInput(
+        WorkflowPreparation preparation,
+        DeveloperAgentProposal proposal)
+    {
+        var sourceFiles = preparation.Context.RepositoryFiles.ToDictionary(
+            file => file.FilePath,
+            StringComparer.Ordinal);
+        var changedPaths = new HashSet<string>(
+            proposal.ProposedFileChanges.Select(change => change.FilePath),
+            StringComparer.Ordinal);
+        var changedFiles = proposal.ProposedFileChanges
+            .Select(change => new ConventionalCodeReviewFileContext
+            {
+                FilePath = change.FilePath,
+                Diff = change.PatchBody,
+                Content = sourceFiles.TryGetValue(change.FilePath, out var source)
+                    ? source.Content
+                    : null
+            })
+            .ToList();
+        var relatedFiles = preparation.Context.RepositoryFiles
+            .Where(file => !changedPaths.Contains(file.FilePath))
+            .Select(file => new ConventionalCodeReviewFileContext
+            {
+                FilePath = file.FilePath,
+                Content = file.Content
+            })
+            .ToList();
+
+        return new ConventionalCodeReviewInput
+        {
+            ChangeDescription = $"{preparation.WorkItem.WorkItemId}: {preparation.Requirement.Summary}",
+            AcceptanceCriteria = preparation.Requirement.AcceptanceCriteria
+                .Select(criterion => criterion.Id is null
+                    ? criterion.Description
+                    : $"{criterion.Id}: {criterion.Description}")
+                .ToList(),
+            ChangedFiles = changedFiles,
+            RelatedFiles = relatedFiles
+        };
+    }
+
+    private static AdversarialScenarioReviewInput CreateScenarioReviewInput(
+        WorkflowPreparation preparation,
+        DeveloperAgentProposal proposal)
+    {
+        return new AdversarialScenarioReviewInput
+        {
+            ChangeDescription = $"{preparation.WorkItem.WorkItemId}: {preparation.Requirement.Summary}",
+            ProposedDesign = SerializeForValidation(proposal),
+            ImportantTransactionNames = preparation.Context.ImportantTransactionNames.ToList(),
+            RepositoryFiles = preparation.Context.RepositoryFiles.ToList(),
+            ArchitectureContext = preparation.Context.ArchitectureContext.ToList(),
+            OperationalEvidence = preparation.Context.OperationalEvidence.ToList()
+        };
+    }
+
+    private static SecureDevelopmentReviewInput CreateSecurityReviewInput(
+        WorkflowPreparation preparation,
+        DeveloperAgentProposal proposal,
+        EngineeringWorkflowTestRunResult testRun)
+    {
+        var additionalContext = preparation.Context.AdditionalSecurityContext.ToList();
+        additionalContext.Add(new SecureReviewAdditionalContext
+        {
+            Reference = $"workflow:{preparation.WorkItem.WorkItemId}:developer-proposal",
+            Content = SerializeForValidation(proposal)
+        });
+        additionalContext.Add(new SecureReviewAdditionalContext
+        {
+            Reference = $"workflow:{preparation.WorkItem.WorkItemId}:test-run",
+            Content = JsonSerializer.Serialize(testRun, ValidationJsonOptions)
+        });
+
+        var workflowDescription = string.Join(
+            Environment.NewLine,
+            preparation.Context.ProposedWorkflow,
+            $"Configured checks: {string.Join(", ", preparation.Context.ConfiguredTestCommands)}",
+            $"Test-run result: {testRun.Summary}");
+
+        return new SecureDevelopmentReviewInput
+        {
+            ChangeDescription = $"{preparation.WorkItem.WorkItemId}: {preparation.Requirement.Summary}",
+            ProposedWorkflow = workflowDescription,
+            SecurityRequirements = preparation.Context.SecurityRequirements,
+            SensitiveContextRedacted = preparation.Context.SensitiveContextRedacted,
+            RepositoryFiles = preparation.Context.RepositoryFiles.ToList(),
+            AdditionalContext = additionalContext
+        };
+    }
+
+    private static void ValidateTestRun(
+        EngineeringWorkflowTestRunResult result,
+        IReadOnlyList<string> configuredCommands)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(result.Summary);
+        ValidateTextList(result.ExecutedCommands, "ExecutedCommands", requireItems: true);
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException("Configured build or test commands failed.");
+        }
+
+        if (!result.ExecutedCommands.SequenceEqual(configuredCommands, StringComparer.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Test runner did not execute exactly the configured command sequence.");
+        }
+    }
+
+    private static string SerializeForValidation<T>(T value)
+    {
+        return JsonSerializer.Serialize(value, ValidationJsonOptions);
+    }
+
+    private sealed record WorkflowPreparation(
+        EngineeringWorkflowWorkItem WorkItem,
+        RequirementAnalysisResult Requirement,
+        ImpactAnalysisResult Impact,
+        EngineeringWorkflowRepositoryContext Context);
+}
+
+public sealed record EngineeringWorkflowWorkItem
+{
+    public required string WorkItemId { get; init; }
+    public required string Content { get; init; }
+    public required bool SensitiveContentRedacted { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string Type { get; init; } = string.Empty;
+    public string State { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public string AcceptanceCriteria { get; init; } = string.Empty;
+}
+
+public sealed record EngineeringWorkflowRepositoryContext
+{
+    public required string ApprovedWorkspaceRoot { get; init; }
+    public required string ApprovedTaskScope { get; init; }
+    public required List<string> ApprovedFilePaths { get; init; }
+    public required List<string> ExplicitlyApprovedRestrictedPaths { get; init; }
+    public required bool SensitiveContextRedacted { get; init; }
+    public required List<RepositoryFileContext> RepositoryFiles { get; init; }
+    public required List<string> ApiContracts { get; init; }
+    public required List<string> DependencyMetadata { get; init; }
+    public required string CodingStandards { get; init; }
+    public required string SecurityRequirements { get; init; }
+    public required string ProposedWorkflow { get; init; }
+    public required List<string> ImportantTransactionNames { get; init; }
+    public required List<AdversarialSourceContext> ArchitectureContext { get; init; }
+    public required List<AdversarialSourceContext> OperationalEvidence { get; init; }
+    public required List<SecureReviewAdditionalContext> AdditionalSecurityContext { get; init; }
+    public required List<string> ConfiguredTestCommands { get; init; }
+}
+
+public sealed record EngineeringWorkflowTestRunRequest(
+    Guid WorkflowInstanceId,
+    string ApprovedWorkspaceRoot,
+    IReadOnlyList<string> ConfiguredCommands,
+    IReadOnlyList<DeveloperFileChange> ProposedChanges);
+
+public sealed record EngineeringWorkflowTestRunResult
+{
+    public required bool Succeeded { get; init; }
+    public required List<string> ExecutedCommands { get; init; }
+    public required string Summary { get; init; }
+}
+
+public sealed record EngineeringWorkflowPreparationResult(
+    EngineeringWorkflowInstance Workflow,
+    EngineeringWorkflowWorkItem WorkItem,
+    RequirementAnalysisResult Requirement,
+    ImpactAnalysisResult? Impact);
+
+public sealed record EngineeringWorkflowReviewBundle(
+    ConventionalCodeReviewReport ConventionalCodeReview,
+    AdversarialScenarioReviewReport AdversarialScenarioReview,
+    SecureDevelopmentReviewReport SecureDevelopmentReview);
+
+public sealed record EngineeringWorkflowCompletionResult(
+    EngineeringWorkflowInstance Workflow,
+    DeveloperAgentProposal ImplementationProposal,
+    EngineeringWorkflowTestRunResult TestRun,
+    EngineeringWorkflowReviewBundle Reviews);

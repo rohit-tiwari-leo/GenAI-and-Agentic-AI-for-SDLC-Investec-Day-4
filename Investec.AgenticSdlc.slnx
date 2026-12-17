@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Investec.AgenticSdlc.Agents/Investec.AgenticSdlc.Agents.csproj" />
+    <Project Path="src/Investec.AgenticSdlc.Api/Investec.AgenticSdlc.Api.csproj" />
+    <Project Path="src/Investec.AgenticSdlc.Application/Investec.AgenticSdlc.Application.csproj" />
+    <Project Path="src/Investec.AgenticSdlc.Domain/Investec.AgenticSdlc.Domain.csproj" />
+    <Project Path="src/Investec.AgenticSdlc.Infrastructure/Investec.AgenticSdlc.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Investec.AgenticSdlc.UnitTests/Investec.AgenticSdlc.UnitTests.csproj" />
+  </Folder>
+</Solution>

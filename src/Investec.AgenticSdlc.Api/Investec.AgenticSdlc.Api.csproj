@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.11" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Investec.AgenticSdlc.Application\Investec.AgenticSdlc.Application.csproj" />
+    <ProjectReference Include="..\Investec.AgenticSdlc.Agents\Investec.AgenticSdlc.Agents.csproj" />
+    <ProjectReference Include="..\Investec.AgenticSdlc.Infrastructure\Investec.AgenticSdlc.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

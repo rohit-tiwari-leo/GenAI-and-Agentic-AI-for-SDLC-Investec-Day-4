@@ -1,0 +1,20 @@
+{
+  "name": "investec-requirement-analysis-eval",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint:eval": "vally lint --eval-spec eval.yaml",
+    "eval": "npm run build && vally eval --eval-spec eval.yaml --executor-plugin . --output-dir results --workers 1 --max-retries 1 --require-pass"
+  },
+  "main": "dist/index.js",
+  "exports": "./dist/index.js",
+  "dependencies": {
+    "@microsoft/vally": "0.23.0"
+  },
+  "devDependencies": {
+    "@microsoft/vally-cli": "0.23.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
