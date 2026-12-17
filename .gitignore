@@ -3,6 +3,7 @@
 **/obj/
 **/TestResults/
 **/.vs/
+artifacts/requirement-analysis/
 src/Investec.AgenticSdlc.Api/appsettings.Development.json
 src/Investec.AgenticSdlc.Api/appsettings.Development.json
 src/Investec.AgenticSdlc.Api/.data-protection-keys/

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Investec.AgenticSdlc.Agents;
@@ -52,6 +53,22 @@ public interface IEngineeringWorkflowTestRunner
     Task<EngineeringWorkflowTestRunResult?> RunConfiguredChecksAsync(
         EngineeringWorkflowTestRunRequest request,
         CancellationToken cancellationToken);
+}
+
+public interface IRequirementAnalysisOutputStore
+{
+    Task<string> SaveAsync(
+        EngineeringWorkflowWorkItem workItem,
+        RequirementAnalysisResult result,
+        CancellationToken cancellationToken);
+}
+
+public sealed record WorkflowActivityEvent(DateTimeOffset Timestamp, string Stage, string Message, long? ElapsedMilliseconds = null);
+
+public sealed class InMemoryRequirementAnalysisOutputStore : IRequirementAnalysisOutputStore
+{
+    public Task<string> SaveAsync(EngineeringWorkflowWorkItem workItem, RequirementAnalysisResult result, CancellationToken cancellationToken)
+        => Task.FromResult("In-memory only (no local file store configured).");
 }
 
 public sealed class FoundryEngineeringWorkflowAgentInvoker : IEngineeringWorkflowAgentInvoker
@@ -166,8 +183,10 @@ public sealed class EngineeringWorkflowService
     private readonly IEngineeringWorkflowAgentInvoker _agents;
     private readonly IEngineeringWorkflowTestRunner _testRunner;
     private readonly EngineeringWorkflowStateMachine _stateMachine;
+    private readonly IRequirementAnalysisOutputStore _outputStore;
     private readonly ConcurrentDictionary<Guid, WorkflowPreparation> _preparations = new();
-    private readonly ConcurrentDictionary<Guid, (EngineeringWorkflowWorkItem WorkItem, RequirementAnalysisResult Requirement)> _requirementResults = new();
+    private readonly ConcurrentDictionary<Guid, RequirementExecutionResult> _requirementResults = new();
+    private readonly ConcurrentDictionary<Guid, ConcurrentQueue<WorkflowActivityEvent>> _activityLogs = new();
     private readonly ConcurrentDictionary<Guid, byte> _continuationsInProgress = new();
     private readonly object _continuationSync = new();
 
@@ -176,13 +195,15 @@ public sealed class EngineeringWorkflowService
         IEngineeringWorkflowContextProvider contextProvider,
         IEngineeringWorkflowAgentInvoker agents,
         IEngineeringWorkflowTestRunner testRunner,
-        EngineeringWorkflowStateMachine stateMachine)
+        EngineeringWorkflowStateMachine stateMachine,
+        IRequirementAnalysisOutputStore? outputStore = null)
     {
         _workItemProvider = workItemProvider ?? throw new ArgumentNullException(nameof(workItemProvider));
         _contextProvider = contextProvider ?? throw new ArgumentNullException(nameof(contextProvider));
         _agents = agents ?? throw new ArgumentNullException(nameof(agents));
         _testRunner = testRunner ?? throw new ArgumentNullException(nameof(testRunner));
         _stateMachine = stateMachine ?? throw new ArgumentNullException(nameof(stateMachine));
+        _outputStore = outputStore ?? new InMemoryRequirementAnalysisOutputStore();
     }
 
     public EngineeringWorkflowInstance GetWorkflow(Guid workflowInstanceId)
@@ -190,8 +211,11 @@ public sealed class EngineeringWorkflowService
         return _stateMachine.GetWorkflow(workflowInstanceId);
     }
 
-    public (EngineeringWorkflowWorkItem WorkItem, RequirementAnalysisResult Requirement)? GetRequirementResult(Guid workflowInstanceId)
+    public RequirementExecutionResult? GetRequirementResult(Guid workflowInstanceId)
         => _requirementResults.TryGetValue(workflowInstanceId, out var result) ? result : null;
+
+    public IReadOnlyList<WorkflowActivityEvent> GetActivityLog(Guid workflowInstanceId)
+        => _activityLogs.TryGetValue(workflowInstanceId, out var log) ? log.ToArray() : [];
 
     public async Task<EngineeringWorkflowPreparationResult> StartAsync(
         string workItemId,
@@ -202,25 +226,60 @@ public sealed class EngineeringWorkflowService
         string workItemId,
         Guid? workflowInstanceId,
         CancellationToken cancellationToken = default)
+        => await StartAsyncCore(workItemId, null, workflowInstanceId, cancellationToken);
+
+    public async Task<EngineeringWorkflowPreparationResult> StartAsync(
+        EngineeringWorkflowWorkItem reviewedWorkItem,
+        Guid? workflowInstanceId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reviewedWorkItem);
+        return await StartAsyncCore(reviewedWorkItem.WorkItemId, reviewedWorkItem, workflowInstanceId, cancellationToken);
+    }
+
+    private async Task<EngineeringWorkflowPreparationResult> StartAsyncCore(
+        string workItemId,
+        EngineeringWorkflowWorkItem? reviewedWorkItem,
+        Guid? workflowInstanceId,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workItemId);
         var workflow = _stateMachine.CreateWorkflow(workItemId, workflowInstanceId);
+        var activityLog = _activityLogs.GetOrAdd(workflow.InstanceId, _ => new ConcurrentQueue<WorkflowActivityEvent>());
+        Log(activityLog, "Orchestrator", "Requirement-only workflow started.");
         var step = "work item retrieval";
 
         try
         {
+            var workItemStarted = Stopwatch.GetTimestamp();
+            Log(activityLog, "Azure DevOps", reviewedWorkItem is null
+                ? $"Fetching work item #{workItemId} from the configured project."
+                : $"Using the work item #{workItemId} already fetched and shown for user confirmation.");
             var workItem = RequireResult(
-                await _workItemProvider.GetByIdAsync(workItemId, cancellationToken),
+                reviewedWorkItem ?? await _workItemProvider.GetByIdAsync(workItemId, cancellationToken),
                 "The work item provider returned no work item.");
             ValidateWorkItem(workItem, workItemId);
+            Log(activityLog, "Azure DevOps", $"Fetched '{workItem.Title}' ({workItem.Type}, {workItem.State}); assignee: {workItem.AssignedToOrUnassigned}.",
+                (long)Stopwatch.GetElapsedTime(workItemStarted).TotalMilliseconds);
 
             step = "requirement analysis";
+            var agentStarted = Stopwatch.GetTimestamp();
+            Log(activityLog, "Requirement Analysis", "Agent started. Preparing a redacted input from the fetched work item fields.");
+            Log(activityLog, "Requirement Analysis", "Input includes the title, type, state, description, and acceptance criteria. No source files are read or processed in this phase.");
+            Log(activityLog, "Azure AI Foundry", $"Sending the work item input to deployment '{Environment.GetEnvironmentVariable("AZURE_AI_MODEL_DEPLOYMENT_NAME") ?? "configured deployment"}'. Waiting for the agent response.");
             var requirement = RequireResult(
                 await _agents.AnalyzeRequirementAsync(workItem, cancellationToken),
                 "Requirement analysis returned no result.");
+            Log(activityLog, "Requirement Analysis", "Response received. Validating its structure and confirming it refers to the requested work item.",
+                (long)Stopwatch.GetElapsedTime(agentStarted).TotalMilliseconds);
             requirement = RequirementAnalysisAgent.ParseAndValidate(
                 SerializeForValidation(requirement),
                 workItemId);
+            var saveStarted = Stopwatch.GetTimestamp();
+            var outputPath = await _outputStore.SaveAsync(workItem, requirement, cancellationToken);
+            Log(activityLog, "Output", $"Validated requirement result saved to {outputPath}.",
+                (long)Stopwatch.GetElapsedTime(saveStarted).TotalMilliseconds);
+            _requirementResults[workflow.InstanceId] = new RequirementExecutionResult(workItem, requirement, outputPath);
             workflow = _stateMachine.Transition(
                 workflow.InstanceId,
                 EngineeringWorkflowState.RequirementAnalysed,
@@ -232,16 +291,18 @@ public sealed class EngineeringWorkflowService
                 WorkflowAgent,
                 "Requirement analysis is complete. Review the structured result before adding the next agent.");
 
-            _requirementResults[workflow.InstanceId] = (workItem, requirement);
-
             return new EngineeringWorkflowPreparationResult(workflow, workItem, requirement, null);
         }
         catch (Exception failure)
         {
+            Log(activityLog, step, $"Failed: {failure.Message}");
             MarkFailed(workflow.InstanceId, step, failure);
             throw;
         }
     }
+
+    private static void Log(ConcurrentQueue<WorkflowActivityEvent> log, string stage, string message, long? elapsedMilliseconds = null)
+        => log.Enqueue(new WorkflowActivityEvent(DateTimeOffset.UtcNow, stage, message, elapsedMilliseconds));
 
     public EngineeringWorkflowInstance RecordSpecificationApproval(
         Guid workflowInstanceId,
@@ -688,6 +749,8 @@ public sealed record EngineeringWorkflowWorkItem
     public string Title { get; init; } = string.Empty;
     public string Type { get; init; } = string.Empty;
     public string State { get; init; } = string.Empty;
+    public string AssignedTo { get; init; } = string.Empty;
+    public string AssignedToOrUnassigned => string.IsNullOrWhiteSpace(AssignedTo) ? "Unassigned" : AssignedTo;
     public string Description { get; init; } = string.Empty;
     public string AcceptanceCriteria { get; init; } = string.Empty;
 }
@@ -730,6 +793,11 @@ public sealed record EngineeringWorkflowPreparationResult(
     EngineeringWorkflowWorkItem WorkItem,
     RequirementAnalysisResult Requirement,
     ImpactAnalysisResult? Impact);
+
+public sealed record RequirementExecutionResult(
+    EngineeringWorkflowWorkItem WorkItem,
+    RequirementAnalysisResult Requirement,
+    string OutputPath);
 
 public sealed record EngineeringWorkflowReviewBundle(
     ConventionalCodeReviewReport ConventionalCodeReview,

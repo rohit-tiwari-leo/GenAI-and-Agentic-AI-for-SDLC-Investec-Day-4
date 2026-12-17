@@ -2,12 +2,13 @@
 
 This repository starts the Day 4 workflow in small, verifiable phases. **Phase 1** implements the first slice from the Day 3 architecture:
 
-1. A user enters an Azure DevOps work item ID in the Blazor UI.
-2. The .NET API/orchestrator fetches that work item from the configured Azure DevOps project.
-3. The orchestrator invokes only the Requirement Analysis agent in Azure AI Foundry.
-4. The agent response is validated against the expected work item ID and a strict structured schema, then shown beside the fetched story in the UI.
+1. A user enters an Azure DevOps work item ID in the Blazor UI and selects **Fetch story**.
+2. The .NET API fetches and displays the title, type, state, assignee, description, and acceptance criteria.
+3. The user reviews the story and selects **Start Requirement Analysis** to confirm the agent run.
+4. The orchestrator passes the redacted work item to only the Requirement Analysis agent in Azure AI Foundry.
+5. The UI shows timestamped orchestration and agent activity, elapsed time, validated structured output, and the local output file path.
 
-This phase stops after Requirement Analysis for a human to inspect. It does not run Impact Analysis or later agents, change repository files, update DevOps, create a pull request, or deploy anything.
+This phase stops after Requirement Analysis for a human to inspect. The agent does not read or process source files. The structured result is saved under `artifacts/requirement-analysis/` and that output directory is ignored by Git. The workflow does not modify repository source, update DevOps, create a pull request, or deploy anything.
 
 ## Run locally
 
@@ -37,7 +38,7 @@ Requirements: .NET 10 SDK, access to the configured Azure DevOps project, and ac
    dotnet run --project .\src\Investec.AgenticSdlc.Api\Investec.AgenticSdlc.Api.csproj --launch-profile http
    ```
 
-4. Open [http://127.0.0.1:5080](http://127.0.0.1:5080), enter a work item ID, and select **Run workflow**. The first call may request Azure DevOps sign-in; the Requirement Analysis agent then authenticates to Foundry separately. Use the identity authorized for each service.
+4. Open [http://127.0.0.1:5081](http://127.0.0.1:5081), enter a work item ID, select **Fetch story**, review the returned details, and then select **Start Requirement Analysis**. Azure DevOps and Foundry use separate sign-ins where required; use the identity authorized for each service.
 
 ## Phase 1 checks
 
@@ -47,7 +48,9 @@ Run the test suite from the repository root:
 dotnet test .\tests\Investec.AgenticSdlc.UnitTests\Investec.AgenticSdlc.UnitTests.csproj
 ```
 
-The tests verify that orchestration stops after work item retrieval and Requirement Analysis, validates and returns the structured result, and does not fetch repository context or call later agents.
+The tests verify that orchestration stops after work item retrieval and Requirement Analysis, can use the work item already reviewed in the UI without fetching it twice, validates the structured result, records activity events, and does not fetch repository context or call later agents.
+
+The UI status log is explicit about the current input and operations. During this phase, the agent processes the redacted work item fields only; there is no source file to report as being processed. The output JSON file contains the validated analysis, work item ID, and generation timestamp.
 
 ## Project layout
 

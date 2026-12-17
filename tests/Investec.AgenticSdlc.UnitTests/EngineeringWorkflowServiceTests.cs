@@ -29,6 +29,29 @@ public class EngineeringWorkflowServiceTests
     }
 
     [Fact]
+    public async Task StartAsync_UsesUserReviewedWorkItemWithoutFetchingItAgainAndRecordsActivity()
+    {
+        var fixture = CreateFixture();
+        var reviewedItem = new EngineeringWorkflowWorkItem
+        {
+            WorkItemId = "WI-200",
+            Title = "Update preferred channel",
+            Content = "Redacted work item details.",
+            SensitiveContentRedacted = true
+        };
+
+        var result = await fixture.Service.StartAsync(reviewedItem);
+
+        Assert.Equal(["requirement"], fixture.Events);
+        Assert.Contains(fixture.Service.GetActivityLog(result.Workflow.InstanceId), activity =>
+            activity.Message.Contains("already fetched and shown for user confirmation", StringComparison.Ordinal));
+        Assert.Contains(fixture.Service.GetActivityLog(result.Workflow.InstanceId), activity =>
+            activity.Message.Contains("No source files are read", StringComparison.Ordinal));
+        Assert.Equal("In-memory only (no local file store configured).",
+            fixture.Service.GetRequirementResult(result.Workflow.InstanceId)?.OutputPath);
+    }
+
+    [Fact]
     public async Task ContinueAfterApproval_RequiresRecordedHumanApprovalAndPreservesAllReviewReports()
     {
         var fixture = CreateFixture();

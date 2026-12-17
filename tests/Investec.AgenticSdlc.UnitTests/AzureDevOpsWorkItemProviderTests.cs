@@ -17,7 +17,8 @@ public class AzureDevOpsWorkItemProviderTests
                 "System.Title": "Update contact preference",
                 "System.WorkItemType": "User Story",
                 "System.State": "Active",
-                "System.Description": "Allow a customer to choose a channel.",
+                "System.AssignedTo": { "displayName": "Demo User", "uniqueName": "demo@example.test" },
+                "System.Description": "<div>Allow a <strong>customer</strong> to choose a channel.&quot;<br></div>",
                 "Microsoft.VSTS.Common.AcceptanceCriteria": "Given a customer, when they choose a channel, then it is saved."
               }
             }
@@ -35,11 +36,15 @@ public class AzureDevOpsWorkItemProviderTests
         Assert.NotNull(workItem);
         Assert.Equal("42", workItem.WorkItemId);
         Assert.Contains("Title: Update contact preference", workItem.Content);
+        Assert.Equal("Demo User", workItem.AssignedTo);
+        Assert.Contains("Assigned to: Demo User", workItem.Content);
+        Assert.Contains("Description: Allow a customer to choose a channel.\"", workItem.Content);
+        Assert.DoesNotContain("<div>", workItem.Content);
         Assert.Contains("Acceptance criteria: Given a customer", workItem.Content);
         Assert.True(workItem.SensitiveContentRedacted);
         Assert.Equal(
             "https://dev.azure.com/example-org/Example%20Project/_apis/wit/workitems/42"
-            + "?fields=System.Title%2CSystem.WorkItemType%2CSystem.State%2CSystem.Description"
+            + "?fields=System.Title%2CSystem.WorkItemType%2CSystem.State%2CSystem.AssignedTo%2CSystem.Description"
             + "%2CMicrosoft.VSTS.Common.AcceptanceCriteria&api-version=7.1",
             handler.RequestUri?.AbsoluteUri);
         Assert.Equal("Bearer", handler.AuthorizationScheme);

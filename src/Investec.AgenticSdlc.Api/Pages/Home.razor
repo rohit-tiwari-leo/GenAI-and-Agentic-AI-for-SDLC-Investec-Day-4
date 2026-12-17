@@ -3,129 +3,249 @@
 @inject NavigationManager Navigation
 @implements IDisposable
 
-<PageTitle>Engineering workflow | Investec</PageTitle>
+<PageTitle>Requirement Analysis | Investec Day 4</PageTitle>
 
 <main class="shell">
     <header class="topbar">
         <div class="brand-mark">I</div>
-        <div><div class="brand-name">INVESTEC <span>ENGINEERING</span></div><div class="brand-caption">Agentic SDLC · Day 4 · Phase 1</div></div>
+        <div><div class="brand-name">INVESTEC <span>ENGINEERING</span></div><div class="brand-caption">Agentic SDLC · Day 4 · Requirement Analysis</div></div>
         <div class="connection"><span class="connection-dot"></span> LOCAL DEMO</div>
     </header>
 
     <section class="hero">
-        <div class="eyebrow">ENGINEERING WORKFLOW</div>
-        <h1>Start with the<br /><span>requirement agent.</span></h1>
-        <p>Enter an Azure DevOps work item ID. The orchestrator retrieves the story, then invokes the Requirement Analysis agent and validates its structured result.</p>
+        <div class="eyebrow">ENGINEERING WORKFLOW · PHASE 1</div>
+        <h1>Review the story.<br /><span>Then start the agent.</span></h1>
+        <p>Fetch an Azure DevOps work item first. Review its title and details, then explicitly start the single Requirement Analysis agent.</p>
     </section>
 
     <section class="workspace">
         <div class="input-panel">
-            <label for="workItem">AZURE DEVOPS WORK ITEM</label>
+            <label for="workItem">AZURE DEVOPS WORK ITEM ID</label>
             <div class="input-row">
                 <span class="input-prefix">#</span>
-                <input id="workItem" type="text" inputmode="numeric" @bind="WorkItemId" @bind:event="oninput" placeholder="e.g. 4" disabled="@IsRunning" />
-                <button class="run-button" @onclick="StartWorkflow" disabled="@(IsRunning || string.IsNullOrWhiteSpace(WorkItemId))">
-                    @if (IsRunning) { <span class="spinner"></span><span>Running</span> }
-                    else { <span>Run workflow</span><span class="arrow">→</span> }
+                <input id="workItem" type="text" inputmode="numeric" @bind="WorkItemId" @bind:event="oninput" placeholder="e.g. 4" disabled="@IsBusy" />
+                <button class="run-button" @onclick="FetchWorkItemAsync" disabled="@(IsBusy || string.IsNullOrWhiteSpace(WorkItemId))">
+                    @if (IsFetching) { <span class="spinner"></span><span>Fetching</span> }
+                    else { <span>Fetch story</span><span class="arrow">→</span> }
                 </button>
             </div>
-            <div class="input-hint">This phase runs one agent only. No repository changes or DevOps updates are made.</div>
+            <div class="input-hint">Step 1 of 2 · Fetching does not start the agent.</div>
             @if (!string.IsNullOrWhiteSpace(ErrorMessage))
             {
-                <div class="error-box" role="alert"><strong>Workflow error</strong><div>@ErrorMessage</div></div>
+                <div class="error-box" role="alert"><strong>Could not continue</strong><div>@ErrorMessage</div></div>
             }
         </div>
 
         <div class="agent-panel">
-            <div class="section-heading"><div><div class="eyebrow">ORCHESTRATOR</div><h2>Agent sequence</h2></div><span class="sequence-label">1 AGENT · PHASE 1</span></div>
-            <div class="agent-list">
-                @{ var status = GetAgentStatus(); }
-                <div class="agent-row">
-                    <div class="agent-number">01</div>
-                    <div class="agent-icon">◎</div>
-                    <div class="agent-copy"><strong>Requirement Analysis</strong><span>Clarifies the story, scope, and acceptance criteria</span></div>
-                    <span class="status @status.Css"><i></i>@status.Label</span>
-                </div>
+            <div class="section-heading"><div><div class="eyebrow">ORCHESTRATOR</div><h2>Agent status</h2></div><span class="sequence-label">1 AGENT</span></div>
+            <div class="agent-row">
+                <div class="agent-number">01</div>
+                <div class="agent-icon">◎</div>
+                <div class="agent-copy"><strong>Requirement Analysis</strong><span>Processes the fetched story and acceptance criteria</span></div>
+                <span class="status @AgentStatus.Css"><i></i>@AgentStatus.Label</span>
             </div>
+            <div class="agent-note">This agent does not read source files in this phase. Its input is the redacted Azure DevOps work item.</div>
         </div>
     </section>
+
+    @if (FetchedWorkItem is not null)
+    {
+        <section class="result-panel">
+            <div class="result-heading">
+                <div><div class="eyebrow">WORK ITEM #@FetchedWorkItem.WorkItemId · FETCHED FROM AZURE DEVOPS</div><h2>@FetchedWorkItem.Title</h2></div>
+                <span class="status complete"><i></i>Story fetched</span>
+            </div>
+            <div class="story-meta">
+                <span><b>Type</b>@FetchedWorkItem.Type</span>
+                <span><b>State</b>@FetchedWorkItem.State</span>
+                <span><b>Assigned to</b>@FetchedWorkItem.AssignedToOrUnassigned</span>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(FetchedWorkItem.Description))
+            {
+                <div class="story-copy"><strong>Description</strong><p>@FetchedWorkItem.Description</p></div>
+            }
+            @if (!string.IsNullOrWhiteSpace(FetchedWorkItem.AcceptanceCriteria))
+            {
+                <div class="story-copy"><strong>Acceptance criteria</strong><p>@FetchedWorkItem.AcceptanceCriteria</p></div>
+            }
+            @if (Workflow is null)
+            {
+                <div class="confirmation-bar">
+                    <div><strong>Review the fetched story before analysis.</strong><span>Select the button to confirm and start Requirement Analysis.</span></div>
+                    <button class="run-button" @onclick="StartRequirementAnalysisAsync" disabled="@(FetchToken is null || IsBusy)">
+                        @if (IsRunning) { <span class="spinner"></span><span>Starting</span> }
+                        else { <span>Start Requirement Analysis</span><span class="arrow">→</span> }
+                    </button>
+                </div>
+            }
+        </section>
+    }
 
     @if (Workflow is not null)
     {
         <section class="result-panel">
             <div class="result-heading">
-                <div><div class="eyebrow">WORK ITEM #@Workflow.WorkItemId</div><h2>@Workflow.StateLabel</h2></div>
+                <div><div class="eyebrow">REQUIREMENT ANALYSIS</div><h2>@Workflow.StateLabel</h2></div>
                 <span class="workflow-id">@Workflow.WorkflowId.ToString("N")[..8].ToUpperInvariant()</span>
             </div>
             <p class="result-message">@Workflow.Message</p>
-            @if (Workflow.WorkItem is not null)
-            {
-                <div class="work-item-summary">
-                    <div class="eyebrow">FETCHED FROM AZURE DEVOPS</div>
-                    <h3>@Workflow.WorkItem.Title</h3>
-                    <div class="work-item-meta">@Workflow.WorkItem.Type · @Workflow.WorkItem.State</div>
-                    @if (!string.IsNullOrWhiteSpace(Workflow.WorkItem.Description)) { <p>@Workflow.WorkItem.Description</p> }
-                    @if (!string.IsNullOrWhiteSpace(Workflow.WorkItem.AcceptanceCriteria)) { <p><strong>Acceptance criteria</strong><br />@Workflow.WorkItem.AcceptanceCriteria</p> }
-                </div>
-            }
             @if (Workflow.Requirement is not null)
             {
-                <div class="work-item-summary">
-                    <div class="eyebrow">REQUIREMENT ANALYSIS RESULT</div>
+                <div class="analysis-result">
                     <h3>@Workflow.Requirement.Summary</h3>
                     <p>@Workflow.Requirement.BusinessObjective</p>
-                    <p><strong>Scope</strong></p>
+                    <strong>Scope</strong>
                     <ul>@foreach (var scopeItem in Workflow.Requirement.Scope) { <li>@scopeItem</li> }</ul>
                     @if (Workflow.Requirement.AcceptanceCriteria.Count > 0)
                     {
-                        <p><strong>Acceptance criteria</strong></p>
+                        <strong>Acceptance criteria</strong>
                         <ul>@foreach (var criterion in Workflow.Requirement.AcceptanceCriteria) { <li>@criterion.Description</li> }</ul>
                     }
-                </div>
-            }
-            @if (Workflow.Transitions.Count > 0)
-            {
-                <div class="timeline">
-                    @foreach (var transition in Workflow.Transitions)
+                    @if (!string.IsNullOrWhiteSpace(Workflow.OutputPath))
                     {
-                        <div class="timeline-event"><span class="timeline-check">✓</span><span>@transition.NewState</span><time>@transition.TimeLabel</time></div>
+                        <div class="output-location"><strong>Saved output</strong><code>@Workflow.OutputPath</code></div>
                     }
                 </div>
             }
         </section>
     }
 
-    <footer><span>INVESTEC · AGENTIC SDLC · DAY 4</span><span>Azure DevOps <b>↔</b> .NET Orchestrator <b>↔</b> Requirement Analysis Agent</span></footer>
+    <section class="result-panel activity-panel" aria-live="polite">
+        <div class="result-heading">
+            <div><div class="eyebrow">LIVE WORKFLOW TRACE</div><h2>Activity log</h2></div>
+            <div class="elapsed"><span class="eyebrow">ELAPSED</span><strong>@ElapsedLabel</strong></div>
+        </div>
+        @if (ActivityLog.Count == 0)
+        {
+            <p class="result-message">Enter a work item ID and select <b>Fetch story</b>. Fetch and agent execution events will appear here.</p>
+        }
+        else
+        {
+            <ol class="activity-list">
+                @foreach (var item in ActivityLog)
+                {
+                    <li class="activity-entry">
+                        <time>@item.Timestamp.ToLocalTime().ToString("HH:mm:ss")</time>
+                        <span class="activity-stage">@item.Stage</span>
+                        <span class="activity-message">@item.Message</span>
+                        @if (item.ElapsedMilliseconds is not null) { <span class="activity-duration">@FormatDuration(item.ElapsedMilliseconds.Value)</span> }
+                    </li>
+                }
+            </ol>
+        }
+        @if (IsBusy && !string.IsNullOrWhiteSpace(CurrentOperation))
+        {
+            <div class="current-operation"><span class="spinner"></span><span>@CurrentOperation</span><b>@ElapsedLabel</b></div>
+        }
+    </section>
+
+    <footer><span>INVESTEC · AGENTIC SDLC · DAY 4</span><span>Azure DevOps <b>↔</b> .NET Orchestrator <b>↔</b> Requirement Analysis</span></footer>
 </main>
 
 @code {
     private string WorkItemId { get; set; } = "4";
+    private bool IsFetching { get; set; }
     private bool IsRunning { get; set; }
+    private bool IsBusy => IsFetching || IsRunning;
     private string? ErrorMessage { get; set; }
+    private string? CurrentOperation { get; set; }
+    private string ElapsedLabel { get; set; } = "00:00";
+    private TimeSpan Elapsed => _operationStartedAt is null ? TimeSpan.Zero : DateTimeOffset.UtcNow - _operationStartedAt.Value;
+    private DateTimeOffset? _operationStartedAt;
+    private FetchedWorkItemDto? FetchedWorkItem { get; set; }
+    private Guid? FetchToken { get; set; }
     private WorkflowView? Workflow { get; set; }
+    private List<ActivityView> ActivityLog { get; } = [];
     private CancellationTokenSource? _pollCancellation;
+    private CancellationTokenSource? _tickerCancellation;
+    private int _serverLogCount;
 
-    private async Task StartWorkflow()
+    private AgentStatusView AgentStatus => IsRunning
+        ? new("Running", "active")
+        : Workflow?.State == EngineeringWorkflowState.Failed
+            ? new("Failed", "failed")
+            : Workflow?.CompletedAgentCount > 0
+                ? new("Complete", "complete")
+                : new("Waiting", "waiting");
+
+    private async Task FetchWorkItemAsync()
     {
         ErrorMessage = null;
+        FetchedWorkItem = null;
+        FetchToken = null;
         Workflow = null;
+        ActivityLog.Clear();
+        _serverLogCount = 0;
         if (!int.TryParse(WorkItemId, out var id) || id <= 0)
         {
             ErrorMessage = "Enter a valid positive Azure DevOps work item ID.";
             return;
         }
 
-        IsRunning = true;
-        StateHasChanged();
+        IsFetching = true;
+        CurrentOperation = $"Fetching work item #{id} from Azure DevOps…";
+        StartElapsedClock();
+        AddLocalLog("Azure DevOps", $"Requesting work item #{id} from the configured project.");
+        await InvokeAsync(StateHasChanged);
         try
         {
-            var client = HttpClientFactory.CreateClient();
-            client.BaseAddress = new Uri(Navigation.BaseUri);
-            using var response = await client.PostAsJsonAsync("api/workflows/start", new { workItemId = WorkItemId });
+            using var client = CreateClient();
+            using var response = await client.PostAsync($"api/work-items/{id}/fetch", content: null);
             if (!response.IsSuccessStatusCode)
             {
                 ErrorMessage = await ReadError(response);
-                IsRunning = false;
+                AddLocalLog("Azure DevOps", $"Fetch failed: {ErrorMessage}", (long)Elapsed.TotalMilliseconds);
+                return;
+            }
+
+            var data = await response.Content.ReadFromJsonAsync<FetchWorkItemResponse>();
+            if (data?.WorkItem is null || data.FetchToken == Guid.Empty)
+                throw new InvalidOperationException("The API returned no work item or confirmation token.");
+
+            FetchedWorkItem = data.WorkItem;
+            FetchToken = data.FetchToken;
+            AddLocalLog("Azure DevOps", $"Fetched '{data.WorkItem.Title}' ({data.WorkItem.Type}, {data.WorkItem.State}); assigned to {data.WorkItem.AssignedToOrUnassigned}.", (long)Elapsed.TotalMilliseconds);
+            CurrentOperation = null;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+            AddLocalLog("Azure DevOps", $"Fetch failed: {ex.Message}", (long)Elapsed.TotalMilliseconds);
+        }
+        finally
+        {
+            IsFetching = false;
+            StopElapsedClock();
+            CurrentOperation = null;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task StartRequirementAnalysisAsync()
+    {
+        if (FetchedWorkItem is null || FetchToken is null) return;
+        ErrorMessage = null;
+        Workflow = null;
+        ActivityLog.Clear();
+        _serverLogCount = 0;
+        IsRunning = true;
+        CurrentOperation = "Starting Requirement Analysis with the fetched work item…";
+        StartElapsedClock();
+        AddLocalLog("User confirmation", "You confirmed the fetched story. Starting the single Requirement Analysis agent.");
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            using var client = CreateClient();
+            using var response = await client.PostAsJsonAsync("api/workflows/start", new
+            {
+                workItemId = FetchedWorkItem.WorkItemId,
+                fetchToken = FetchToken.Value
+            });
+            if (!response.IsSuccessStatusCode)
+            {
+                ErrorMessage = await ReadError(response);
+                AddLocalLog("Orchestrator", $"Could not start analysis: {ErrorMessage}");
                 return;
             }
 
@@ -136,21 +256,24 @@
             _pollCancellation?.Cancel();
             _pollCancellation?.Dispose();
             _pollCancellation = new CancellationTokenSource();
-            await PollWorkflow(client, started.WorkflowId, _pollCancellation.Token);
+            await PollWorkflowAsync(client, started.WorkflowId, _pollCancellation.Token);
         }
         catch (OperationCanceledException) when (_pollCancellation?.IsCancellationRequested == true) { }
         catch (Exception ex)
         {
             ErrorMessage = ex.Message;
+            AddLocalLog("Orchestrator", $"Analysis request failed: {ex.Message}");
         }
         finally
         {
             IsRunning = false;
+            StopElapsedClock();
+            CurrentOperation = null;
             await InvokeAsync(StateHasChanged);
         }
     }
 
-    private async Task PollWorkflow(HttpClient client, Guid workflowId, CancellationToken cancellationToken)
+    private async Task PollWorkflowAsync(HttpClient client, Guid workflowId, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -164,22 +287,67 @@
             var data = await response.Content.ReadFromJsonAsync<WorkflowStatus>(cancellationToken);
             if (data is null) throw new InvalidOperationException("The orchestrator returned an empty workflow status.");
             Workflow = WorkflowView.From(data);
+            while (_serverLogCount < data.ActivityLog.Count)
+            {
+                var entry = data.ActivityLog[_serverLogCount++];
+                ActivityLog.Add(new ActivityView(entry.Timestamp, entry.Stage, entry.Message, entry.ElapsedMilliseconds));
+            }
+            CurrentOperation = Workflow.IsTerminal ? null : ActivityLog.LastOrDefault()?.Message ?? "The orchestrator is processing the work item…";
             await InvokeAsync(StateHasChanged);
 
             if (Workflow.IsTerminal) return;
-            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken);
         }
     }
 
-    private AgentStatus GetAgentStatus()
+    private HttpClient CreateClient()
     {
-        if (Workflow is null)
-            return IsRunning ? new("Running", "active") : new("Waiting", "waiting");
+        var client = HttpClientFactory.CreateClient();
+        client.BaseAddress = new Uri(Navigation.BaseUri);
+        return client;
+    }
 
-        var state = Workflow.State;
-        if (state == EngineeringWorkflowState.Failed)
-            return Workflow.CompletedAgentCount == 1 ? new("Complete", "complete") : new("Failed", "failed");
-        return Workflow.CompletedAgentCount > 0 ? new("Complete", "complete") : new("Waiting", "waiting");
+    private void AddLocalLog(string stage, string message, long? elapsedMilliseconds = null)
+        => ActivityLog.Add(new ActivityView(DateTimeOffset.UtcNow, stage, message, elapsedMilliseconds));
+
+    private void StartElapsedClock()
+    {
+        StopElapsedClock();
+        _operationStartedAt = DateTimeOffset.UtcNow;
+        _tickerCancellation = new CancellationTokenSource();
+        _ = TickElapsedAsync(_tickerCancellation.Token);
+    }
+
+    private async Task TickElapsedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                ElapsedLabel = _operationStartedAt is null ? "00:00" : FormatDuration((long)(DateTimeOffset.UtcNow - _operationStartedAt.Value).TotalMilliseconds);
+                await InvokeAsync(StateHasChanged);
+                await Task.Delay(1000, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void StopElapsedClock()
+    {
+        _tickerCancellation?.Cancel();
+        _tickerCancellation?.Dispose();
+        _tickerCancellation = null;
+        if (_operationStartedAt is not null)
+        {
+            ElapsedLabel = FormatDuration((long)(DateTimeOffset.UtcNow - _operationStartedAt.Value).TotalMilliseconds);
+            _operationStartedAt = null;
+        }
+    }
+
+    private static string FormatDuration(long milliseconds)
+    {
+        var duration = TimeSpan.FromMilliseconds(Math.Max(0, milliseconds));
+        return duration.TotalHours >= 1 ? duration.ToString(@"hh\:mm\:ss") : duration.ToString(@"mm\:ss");
     }
 
     private static async Task<string> ReadError(HttpResponseMessage response)
@@ -200,22 +368,27 @@
     {
         _pollCancellation?.Cancel();
         _pollCancellation?.Dispose();
+        StopElapsedClock();
     }
 
-    private sealed record WorkflowStarted(Guid WorkflowId);
-    private sealed record AgentStatus(string Label, string Css);
-    private sealed record WorkflowStatus(Guid InstanceId, string WorkItemId, EngineeringWorkflowState CurrentState,
-        IReadOnlyList<WorkflowTransition> TransitionHistory, EngineeringWorkflowWorkItem? WorkItem = null,
-        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement = null);
-    private sealed record EngineeringWorkflowWorkItem(string WorkItemId, string Content, bool SensitiveContentRedacted,
-        string Title, string Type, string State, string Description, string AcceptanceCriteria);
-    private sealed record WorkflowTransition(DateTimeOffset Timestamp, EngineeringWorkflowState NewState, string Reason)
+    private sealed record FetchWorkItemResponse(Guid FetchToken, FetchedWorkItemDto WorkItem);
+    private sealed record FetchedWorkItemDto(string WorkItemId, string Content, bool SensitiveContentRedacted,
+        string Title, string Type, string State, string AssignedTo, string Description, string AcceptanceCriteria)
     {
-        public string TimeLabel => Timestamp.ToLocalTime().ToString("HH:mm:ss");
+        public string AssignedToOrUnassigned => string.IsNullOrWhiteSpace(AssignedTo) ? "Unassigned" : AssignedTo;
     }
+    private sealed record WorkflowStarted(Guid WorkflowId);
+    private sealed record AgentStatusView(string Label, string Css);
+    private sealed record ActivityView(DateTimeOffset Timestamp, string Stage, string Message, long? ElapsedMilliseconds = null);
+    private sealed record WorkflowActivityEvent(DateTimeOffset Timestamp, string Stage, string Message, long? ElapsedMilliseconds = null);
+    private sealed record WorkflowStatus(Guid InstanceId, string WorkItemId, EngineeringWorkflowState CurrentState,
+        IReadOnlyList<WorkflowTransition> TransitionHistory, FetchedWorkItemDto? WorkItem,
+        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement, string? OutputPath,
+        IReadOnlyList<WorkflowActivityEvent> ActivityLog);
+    private sealed record WorkflowTransition(DateTimeOffset Timestamp, EngineeringWorkflowState NewState, string Reason);
     private sealed record WorkflowView(Guid WorkflowId, string WorkItemId, EngineeringWorkflowState State,
-        int CompletedAgentCount, IReadOnlyList<WorkflowTransition> Transitions, EngineeringWorkflowWorkItem? WorkItem,
-        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement)
+        int CompletedAgentCount, IReadOnlyList<WorkflowTransition> Transitions, FetchedWorkItemDto? WorkItem,
+        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement, string? OutputPath)
     {
         public string StateLabel => State switch
         {
@@ -223,33 +396,25 @@
             EngineeringWorkflowState.Failed => "Workflow needs attention",
             _ => State.ToString()
         };
-        public bool IsTerminal => State is EngineeringWorkflowState.AwaitingRequirementReview or EngineeringWorkflowState.AwaitingSpecificationApproval
-            or EngineeringWorkflowState.AwaitingDeliveryApproval or EngineeringWorkflowState.ReadyForPullRequest
-            or EngineeringWorkflowState.Rejected or EngineeringWorkflowState.Failed;
+        public bool IsTerminal => State is EngineeringWorkflowState.AwaitingRequirementReview
+            or EngineeringWorkflowState.AwaitingSpecificationApproval or EngineeringWorkflowState.AwaitingDeliveryApproval
+            or EngineeringWorkflowState.ReadyForPullRequest or EngineeringWorkflowState.Rejected or EngineeringWorkflowState.Failed;
         public string Message => State switch
         {
-            EngineeringWorkflowState.AwaitingRequirementReview => "The work item was retrieved and the Requirement Analysis agent returned a validated result. Review it before adding the next agent.",
-            EngineeringWorkflowState.Failed => Transitions.LastOrDefault()?.Reason ?? "The workflow failed. Review the server output for details.",
-            _ => "The orchestrator is progressing through the agent sequence."
+            EngineeringWorkflowState.AwaitingRequirementReview => "The validated result is ready. Review the analysis and the saved output file below.",
+            EngineeringWorkflowState.Failed => Transitions.LastOrDefault()?.Reason ?? "The workflow failed. Review the activity log for details.",
+            _ => "The Requirement Analysis agent is working. Progress appears in the activity log."
         };
         public static WorkflowView From(WorkflowStatus status)
         {
             var completed = status.CurrentState switch
             {
-                EngineeringWorkflowState.Received => 0,
-                EngineeringWorkflowState.RequirementAnalysed => 1,
-                EngineeringWorkflowState.AwaitingRequirementReview => 1,
-                EngineeringWorkflowState.ImpactAnalysed or EngineeringWorkflowState.AwaitingSpecificationApproval => 2,
-                EngineeringWorkflowState.ApprovedForImplementation => 2,
-                EngineeringWorkflowState.ImplementationProposed or EngineeringWorkflowState.BuildAndTestsCompleted => 3,
-                EngineeringWorkflowState.ReviewCompleted or EngineeringWorkflowState.AwaitingDeliveryApproval
-                    or EngineeringWorkflowState.ReadyForPullRequest => 6,
-                EngineeringWorkflowState.Failed => status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.ImpactAnalysed) ? 2
-                    : status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.RequirementAnalysed) ? 1 : 0,
+                EngineeringWorkflowState.RequirementAnalysed or EngineeringWorkflowState.AwaitingRequirementReview => 1,
+                EngineeringWorkflowState.Failed => status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.RequirementAnalysed) ? 1 : 0,
                 _ => 0
             };
             return new WorkflowView(status.InstanceId, status.WorkItemId, status.CurrentState, completed,
-                status.TransitionHistory, status.WorkItem, status.Requirement);
+                status.TransitionHistory, status.WorkItem, status.Requirement, status.OutputPath);
         }
     }
 }

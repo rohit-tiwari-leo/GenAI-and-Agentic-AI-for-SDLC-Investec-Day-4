@@ -23,6 +23,9 @@ builder.Services.AddTransient<IWorkItemProvider>(services => new AzureDevOpsWork
 builder.Services.AddTransient<RequirementAnalysisAgent>();
 builder.Services.AddSingleton<IEngineeringWorkflowRepository, InMemoryEngineeringWorkflowRepository>();
 builder.Services.AddSingleton<EngineeringWorkflowStateMachine>();
+builder.Services.AddSingleton<WorkItemFetchConfirmationStore>();
+builder.Services.AddSingleton<IRequirementAnalysisOutputStore>(new LocalRequirementAnalysisOutputStore(
+    Path.Combine(FindRepositoryRoot(), "artifacts", "requirement-analysis")));
 builder.Services.AddSingleton<IEngineeringWorkflowContextProvider>(_ =>
     new LocalRepositoryContextProvider(builder.Configuration["WORKSPACE_ROOT"] ?? FindRepositoryRoot()));
 builder.Services.AddSingleton<IEngineeringWorkflowTestRunner, LocalEngineeringWorkflowTestRunner>();
@@ -35,17 +38,21 @@ app.MapStaticAssets();
 app.UseStaticFiles();
 app.UseAntiforgery();
 
-app.MapGet("/api/work-items/{workItemId}", async (
-    string workItemId, IWorkItemProvider provider, CancellationToken cancellationToken) =>
+app.MapPost("/api/work-items/{workItemId}/fetch", async (
+    string workItemId, IWorkItemProvider provider, WorkItemFetchConfirmationStore confirmations,
+    CancellationToken cancellationToken) =>
 {
     try
     {
         var item = await provider.GetByIdAsync(workItemId, cancellationToken);
-        return item is null ? Results.NotFound() : Results.Ok(item);
+        return item is null
+            ? Results.NotFound(new { error = $"Azure DevOps work item {workItemId} was not found." })
+            : Results.Ok(new { fetchToken = confirmations.Add(item), workItem = item });
     }
-    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or HttpRequestException)
     {
-        return Results.BadRequest(new { error = ex.Message });
+        return Results.Problem(ex.Message, statusCode: ex is HttpRequestException ? 502 : 400,
+            title: "Azure DevOps work item fetch failed");
     }
 });
 
@@ -91,12 +98,17 @@ app.MapPost("/api/workflows", async (
     }
 });
 
-app.MapPost("/api/workflows/start", (StartWorkflowRequest request, EngineeringWorkflowService workflow) =>
+app.MapPost("/api/workflows/start", (StartWorkflowRequest request, WorkItemFetchConfirmationStore confirmations,
+    EngineeringWorkflowService workflow) =>
 {
+    if (!confirmations.TryConsume(request.FetchToken, request.WorkItemId, out var reviewedWorkItem)
+        || reviewedWorkItem is null)
+        return Results.BadRequest(new { error = "Fetch the work item again before starting analysis; the confirmation is missing or expired." });
+
     var workflowId = Guid.NewGuid();
     _ = Task.Run(async () =>
     {
-        try { await workflow.StartAsync(request.WorkItemId, workflowId, CancellationToken.None); }
+        try { await workflow.StartAsync(reviewedWorkItem, workflowId, CancellationToken.None); }
         catch { /* The workflow state is marked Failed and is surfaced by the polling endpoint. */ }
     });
     return Results.Accepted($"/api/workflows/{workflowId}", new { workflowId });
@@ -115,7 +127,9 @@ app.MapGet("/api/workflows/{workflowId:guid}", (Guid workflowId, EngineeringWork
             CurrentState = instance.CurrentState,
             TransitionHistory = instance.TransitionHistory,
             WorkItem = result?.WorkItem,
-            Requirement = result?.Requirement
+            Requirement = result?.Requirement,
+            OutputPath = result?.OutputPath,
+            ActivityLog = workflow.GetActivityLog(workflowId)
         });
     }
     catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
@@ -177,6 +191,6 @@ static string FindRepositoryRoot()
     return directory?.FullName ?? Directory.GetCurrentDirectory();
 }
 
-public sealed record StartWorkflowRequest(string WorkItemId);
+public sealed record StartWorkflowRequest(string WorkItemId, Guid FetchToken = default);
 public sealed record RequirementAnalysisEvaluationRequest(string WorkItemId, string WorkItemContent);
 public sealed record HumanDecisionRequest(string ActorId, string Reason);
