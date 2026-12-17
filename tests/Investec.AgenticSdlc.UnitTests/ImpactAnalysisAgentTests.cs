@@ -98,10 +98,36 @@ public class ImpactAnalysisAgentTests
     }
 
     [Fact]
-    public void ParseAndValidate_RejectsMissingRequiredField()
+    public void ParseAndValidate_CanonicalizesWhitespaceVariantToExactSuppliedExcerpt()
     {
         var response = JsonNode.Parse(ValidResponseJson)!.AsObject();
-        response.Remove(nameof(ImpactAnalysisResult.APIAndContractImpact));
+        response["RepositoryEvidence"]![0]!["Excerpt"] = "public   string\nPreferredContactChannel   { get; set; }";
+
+        var result = ImpactAnalysisAgent.ParseAndValidate(response.ToJsonString(), Requirement, RepositoryFiles);
+
+        Assert.Equal(Excerpt, result.RepositoryEvidence.Single().Excerpt);
+    }
+
+    [Fact]
+    public void ParseAndValidate_DefaultsOmittedOptionalImpactArraysToEmpty()
+    {
+        var response = JsonNode.Parse(ValidResponseJson)!.AsObject();
+        response.Remove(nameof(ImpactAnalysisResult.ConfirmedImpact));
+        response.Remove(nameof(ImpactAnalysisResult.PotentialImpact));
+        response.Remove(nameof(ImpactAnalysisResult.RepositoryEvidence));
+
+        var result = ImpactAnalysisAgent.ParseAndValidate(response.ToJsonString(), Requirement, RepositoryFiles);
+
+        Assert.Empty(result.ConfirmedImpact);
+        Assert.Empty(result.PotentialImpact);
+        Assert.Empty(result.RepositoryEvidence);
+    }
+
+    [Fact]
+    public void ParseAndValidate_RejectsMissingRequiredSummary()
+    {
+        var response = JsonNode.Parse(ValidResponseJson)!.AsObject();
+        response.Remove(nameof(ImpactAnalysisResult.ChangeSummary));
 
         Assert.Throws<JsonException>(
             () => ImpactAnalysisAgent.ParseAndValidate(response.ToJsonString(), Requirement, RepositoryFiles));

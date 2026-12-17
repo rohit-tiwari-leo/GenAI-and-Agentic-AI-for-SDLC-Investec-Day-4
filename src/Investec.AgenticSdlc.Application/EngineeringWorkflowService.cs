@@ -361,7 +361,8 @@ public sealed class EngineeringWorkflowService
             throw new InvalidOperationException("Impact Analysis is already running for this session.");
 
         var workflow = _stateMachine.GetWorkflow(workflowInstanceId);
-        if (workflow.CurrentState != EngineeringWorkflowState.AwaitingRequirementReview)
+        if (workflow.CurrentState is not (EngineeringWorkflowState.AwaitingRequirementReview
+            or EngineeringWorkflowState.ImpactAnalysisFailed))
         {
             _impactRunsInProgress.TryRemove(workflowInstanceId, out _);
             throw new InvalidOperationException("Complete Requirement Analysis and review its output before starting Impact Analysis.");
@@ -445,7 +446,17 @@ public sealed class EngineeringWorkflowService
         catch (Exception failure)
         {
             Log(workflowInstanceId, activityLog, step, $"Failed: {failure.Message}");
-            MarkFailed(workflowInstanceId, step, failure);
+            var currentState = _stateMachine.GetWorkflow(workflowInstanceId).CurrentState;
+            if (currentState == EngineeringWorkflowState.ImpactAnalysisInProgress)
+            {
+                _stateMachine.Transition(workflowInstanceId, EngineeringWorkflowState.ImpactAnalysisFailed,
+                    WorkflowSystem, $"Impact Analysis failed ({failure.GetType().Name}): {failure.Message}");
+                Log(workflowInstanceId, activityLog, "Orchestrator", "Impact Analysis can be retried. The saved Requirement Analysis result and handoff are preserved.");
+            }
+            else
+            {
+                MarkFailed(workflowInstanceId, step, failure);
+            }
             throw;
         }
         finally

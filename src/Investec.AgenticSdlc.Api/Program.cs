@@ -120,7 +120,8 @@ app.MapPost("/api/workflows/{workflowId:guid}/impact-analysis", (
 {
     try
     {
-        if (workflow.GetWorkflow(workflowId).CurrentState != EngineeringWorkflowState.AwaitingRequirementReview)
+        if (workflow.GetWorkflow(workflowId).CurrentState is not (EngineeringWorkflowState.AwaitingRequirementReview
+            or EngineeringWorkflowState.ImpactAnalysisFailed))
             return Results.BadRequest(new { error = "Impact Analysis can start after Requirement Analysis is complete and awaiting review." });
     }
     catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }

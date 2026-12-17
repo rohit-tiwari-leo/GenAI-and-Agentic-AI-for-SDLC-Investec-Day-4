@@ -159,13 +159,13 @@
                     }
                 </div>
             }
-            @if (Workflow.Impact is null && Workflow.State == EngineeringWorkflowState.AwaitingRequirementReview)
+            @if (Workflow.Impact is null && (Workflow.State is EngineeringWorkflowState.AwaitingRequirementReview or EngineeringWorkflowState.ImpactAnalysisFailed))
             {
                 <div class="confirmation-bar">
-                    <div><strong>Review the Requirement Analysis output above, then continue.</strong><span>Check the summary, scope, acceptance criteria, assumptions, unknowns, and questions in the right-hand output column. Start Impact Analysis when you are satisfied.</span></div>
+                    <div><strong>@(Workflow.State == EngineeringWorkflowState.ImpactAnalysisFailed ? "Impact Analysis needs another attempt." : "Review the Requirement Analysis output above, then continue.")</strong><span>Check the summary, scope, acceptance criteria, assumptions, unknowns, and questions in the right-hand output column. @(Workflow.State == EngineeringWorkflowState.ImpactAnalysisFailed ? "The saved requirement and handoff are preserved; retry Impact Analysis when ready." : "Start Impact Analysis when you are satisfied.")</span></div>
                     <button class="run-button" @onclick="StartImpactAnalysisAsync" disabled="@(IsBusy)">
                         @if (IsImpactRunning) { <span class="spinner"></span><span>Analyzing impact</span> }
-                        else { <span>Start Impact Analysis</span><span class="arrow">→</span> }
+                        else { <span>@(Workflow.State == EngineeringWorkflowState.ImpactAnalysisFailed ? "Retry Impact Analysis" : "Start Impact Analysis")</span><span class="arrow">→</span> }
                     </button>
                 </div>
             }
@@ -329,7 +329,7 @@
     private AgentStatusView ImpactAgentStatus => IsImpactRunning
         ? new("Running", "active")
         : Workflow?.Impact is not null ? new("Complete", "complete")
-        : Workflow?.State == EngineeringWorkflowState.Failed && Workflow.CompletedAgentCount > 0
+        : Workflow is { CompletedAgentCount: > 0, State: EngineeringWorkflowState.ImpactAnalysisFailed or EngineeringWorkflowState.Failed }
             ? new("Failed", "failed") : new("Waiting", "waiting");
 
     private async Task FetchWorkItemAsync()
@@ -485,7 +485,8 @@
 
     private async Task StartImpactAnalysisAsync()
     {
-        if (Workflow is null || Workflow.State != EngineeringWorkflowState.AwaitingRequirementReview) return;
+        if (Workflow is null || Workflow.State is not (EngineeringWorkflowState.AwaitingRequirementReview
+            or EngineeringWorkflowState.ImpactAnalysisFailed)) return;
         ErrorMessage = null;
         IsImpactRunning = true;
         CurrentOperation = "Writing the Requirement Analysis handoff and starting Impact Analysis…";
@@ -552,7 +553,7 @@
                     DeviceCodePrompt: prompt));
             }
             var awaitingImpactStart = waitForImpactToStart
-                && Workflow.State == EngineeringWorkflowState.AwaitingRequirementReview;
+                && (Workflow.State is EngineeringWorkflowState.AwaitingRequirementReview or EngineeringWorkflowState.ImpactAnalysisFailed);
             CurrentOperation = Workflow.IsTerminal && !awaitingImpactStart ? null
                 : awaitingImpactStart
                     ? "Impact Analysis was requested. Waiting for the orchestrator to start the agent…"
@@ -670,16 +671,19 @@
         public string StateLabel => State switch
         {
             EngineeringWorkflowState.AwaitingRequirementReview => "Requirement analysis complete",
+            EngineeringWorkflowState.ImpactAnalysisFailed => "Impact Analysis needs attention",
             EngineeringWorkflowState.AwaitingSpecificationApproval => "Impact analysis complete",
             EngineeringWorkflowState.Failed => "Workflow needs attention",
             _ => State.ToString()
         };
         public bool IsTerminal => State is EngineeringWorkflowState.AwaitingRequirementReview
+            or EngineeringWorkflowState.ImpactAnalysisFailed
             or EngineeringWorkflowState.AwaitingSpecificationApproval or EngineeringWorkflowState.AwaitingDeliveryApproval
             or EngineeringWorkflowState.ReadyForPullRequest or EngineeringWorkflowState.Rejected or EngineeringWorkflowState.Failed;
         public string Message => State switch
         {
             EngineeringWorkflowState.AwaitingRequirementReview => "The validated result is ready. Review the analysis and the saved output file below.",
+            EngineeringWorkflowState.ImpactAnalysisFailed => Transitions.LastOrDefault()?.Reason ?? "Impact Analysis failed. Review the activity log; you can retry using the saved handoff.",
             EngineeringWorkflowState.AwaitingSpecificationApproval => "Both agent outputs are ready. Review the Requirement-to-Impact handoff and session files below.",
             EngineeringWorkflowState.Failed => Transitions.LastOrDefault()?.Reason ?? "The workflow failed. Review the activity log for details.",
             _ => "The Requirement Analysis agent is working. Progress appears in the activity log."
@@ -690,6 +694,7 @@
             {
                 EngineeringWorkflowState.RequirementAnalysed or EngineeringWorkflowState.AwaitingRequirementReview => 1,
                 EngineeringWorkflowState.ImpactAnalysed or EngineeringWorkflowState.AwaitingSpecificationApproval => 2,
+                EngineeringWorkflowState.ImpactAnalysisFailed => 1,
                 EngineeringWorkflowState.Failed => status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.ImpactAnalysed)
                     ? 2 : status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.RequirementAnalysed) ? 1 : 0,
                 _ => 0

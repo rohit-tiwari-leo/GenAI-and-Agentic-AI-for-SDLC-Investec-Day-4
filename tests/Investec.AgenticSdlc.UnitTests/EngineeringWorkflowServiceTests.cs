@@ -114,6 +114,31 @@ public class EngineeringWorkflowServiceTests
         Assert.NotNull(fixture.Service.GetImpactResult(preparation.Workflow.InstanceId));
     }
 
+    [Fact]
+    public async Task StartImpactAnalysisAsync_FailureCanBeRetriedWithoutRerunningRequirementAnalysis()
+    {
+        var fixture = CreateFixture();
+        var preparation = await fixture.Service.StartAsync("WI-200");
+        fixture.Agents.ImpactResult = null;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => fixture.Service.StartImpactAnalysisAsync(preparation.Workflow.InstanceId));
+
+        Assert.Equal(EngineeringWorkflowState.ImpactAnalysisFailed,
+            fixture.Service.GetWorkflow(preparation.Workflow.InstanceId).CurrentState);
+        Assert.Contains(fixture.Service.GetActivityLog(preparation.Workflow.InstanceId), entry =>
+            entry.Message.Contains("can be retried", StringComparison.Ordinal));
+
+        fixture.Agents.ImpactResult = CreateImpact();
+        var retry = await fixture.Service.StartImpactAnalysisAsync(preparation.Workflow.InstanceId);
+
+        Assert.NotNull(retry.RequirementExecution);
+        Assert.Equal(EngineeringWorkflowState.AwaitingSpecificationApproval,
+            fixture.Service.GetWorkflow(preparation.Workflow.InstanceId).CurrentState);
+        Assert.Equal(1, fixture.Events.Count(item => item == "requirement"));
+        Assert.Equal(2, fixture.Events.Count(item => item == "impact"));
+    }
+
     private static WorkflowFixture CreateFixture()
     {
         var events = new List<string>();
@@ -193,6 +218,7 @@ public class EngineeringWorkflowServiceTests
     {
         public RequirementAnalysisResult? RequirementResult { get; set; } = CreateRequirement();
         public RequirementAnalysisResult? LastImpactRequirement { get; private set; }
+        public ImpactAnalysisResult? ImpactResult { get; set; } = CreateImpact();
         public SecureDevelopmentReviewReport? SecureReviewResult { get; set; } = CreateSecureReview();
 
         public Task<RequirementAnalysisResult?> AnalyzeRequirementAsync(
@@ -210,7 +236,7 @@ public class EngineeringWorkflowServiceTests
         {
             events.Add("impact");
             LastImpactRequirement = requirement;
-            return Task.FromResult<ImpactAnalysisResult?>(CreateImpact());
+            return Task.FromResult(ImpactResult);
         }
 
         public Task<DeveloperAgentProposal?> CreateImplementationProposalAsync(
