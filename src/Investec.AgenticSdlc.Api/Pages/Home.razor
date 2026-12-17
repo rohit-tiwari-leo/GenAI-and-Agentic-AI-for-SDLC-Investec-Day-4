@@ -3,19 +3,19 @@
 @inject NavigationManager Navigation
 @implements IDisposable
 
-<PageTitle>Requirement Analysis | Investec Day 4</PageTitle>
+<PageTitle>Engineering Workflow | Investec Day 4</PageTitle>
 
 <main class="shell">
     <header class="topbar">
         <div class="brand-mark">I</div>
-        <div><div class="brand-name">INVESTEC <span>ENGINEERING</span></div><div class="brand-caption">Agentic SDLC · Day 4 · Requirement Analysis</div></div>
+        <div><div class="brand-name">INVESTEC <span>ENGINEERING</span></div><div class="brand-caption">Agentic SDLC · Day 4 · Requirement to Impact handoff</div></div>
         <div class="connection"><span class="connection-dot"></span> LOCAL DEMO</div>
     </header>
 
     <section class="hero">
-        <div class="eyebrow">ENGINEERING WORKFLOW · PHASE 1</div>
-        <h1>Review the story.<br /><span>Then start the agent.</span></h1>
-        <p>Fetch an Azure DevOps work item first. Review its title and details, then explicitly start the single Requirement Analysis agent.</p>
+        <div class="eyebrow">ENGINEERING WORKFLOW · AGENT HANDOFF</div>
+        <h1>Review the story.<br /><span>Follow each handoff.</span></h1>
+        <p>Fetch an Azure DevOps work item, review the Requirement Analysis result, then start Impact Analysis using the saved session handoff.</p>
     </section>
 
     <section class="workspace">
@@ -36,18 +36,27 @@
             }
         </div>
 
-        <div class="agent-panel">
-            <div class="section-heading"><div><div class="eyebrow">ORCHESTRATOR</div><h2>Agent status</h2></div><span class="sequence-label">1 AGENT</span></div>
+    </section>
+
+    <div class="agent-panel agent-status-panel">
+            <div class="section-heading"><div><div class="eyebrow">ORCHESTRATOR</div><h2>Agent status</h2></div><span class="sequence-label">2 AGENTS</span></div>
             <div class="agent-row">
                 <div class="agent-number">01</div>
                 <div class="agent-icon">◎</div>
                 <div class="agent-copy"><strong>Requirement Analysis</strong><span>Processes the fetched story and acceptance criteria</span></div>
-                <span class="status @AgentStatus.Css"><i></i>@AgentStatus.Label</span>
+                <span class="status @RequirementAgentStatus.Css"><i></i>@RequirementAgentStatus.Label</span>
             </div>
-            <div class="agent-note">This agent does not read source files in this phase. Its input is the redacted Azure DevOps work item.</div>
-        </div>
-    </section>
+            <div class="agent-row">
+                <div class="agent-number">02</div>
+                <div class="agent-icon">⌕</div>
+                <div class="agent-copy"><strong>Impact Analysis</strong><span>Uses the saved requirement handoff and redacted repository context</span></div>
+                <span class="status @ImpactAgentStatus.Css"><i></i>@ImpactAgentStatus.Label</span>
+            </div>
+            <div class="agent-note">Impact Analysis starts only after Requirement Analysis completes and you select its handoff button.</div>
+    </div>
 
+    <div class="workflow-layout">
+    <div class="output-stack">
     @if (FetchedWorkItem is not null)
     {
         <section class="result-panel">
@@ -94,21 +103,158 @@
                 <div class="analysis-result">
                     <h3>@Workflow.Requirement.Summary</h3>
                     <p>@Workflow.Requirement.BusinessObjective</p>
-                    <strong>Scope</strong>
-                    <ul>@foreach (var scopeItem in Workflow.Requirement.Scope) { <li>@scopeItem</li> }</ul>
-                    @if (Workflow.Requirement.AcceptanceCriteria.Count > 0)
+                    <div class="analysis-grid">
+                        <section class="analysis-section">
+                            <h4>In scope</h4>
+                            @if (Workflow.Requirement.Scope.Count > 0) { <ul>@foreach (var item in Workflow.Requirement.Scope) { <li>@item</li> }</ul> }
+                            else { <p class="empty-analysis">No in-scope behavior was explicitly identified.</p> }
+                        </section>
+                        <section class="analysis-section">
+                            <h4>Out of scope</h4>
+                            @if (Workflow.Requirement.OutOfScope.Count > 0) { <ul>@foreach (var item in Workflow.Requirement.OutOfScope) { <li>@item</li> }</ul> }
+                            else { <p class="empty-analysis">No out-of-scope behavior was explicitly identified.</p> }
+                        </section>
+                        <section class="analysis-section analysis-wide">
+                            <h4>Acceptance criteria</h4>
+                            @if (Workflow.Requirement.AcceptanceCriteria.Count > 0)
+                            {
+                                <ol>@foreach (var criterion in Workflow.Requirement.AcceptanceCriteria) { <li><b>@(criterion.Id ?? "No ID provided")</b><span>@criterion.Description</span></li> }</ol>
+                            }
+                            else { <p class="empty-analysis">No acceptance criteria were provided in the work item.</p> }
+                        </section>
+                        <section class="analysis-section">
+                            <h4>Non-functional requirements</h4>
+                            @if (Workflow.Requirement.NonFunctionalRequirements.Count > 0) { <ul>@foreach (var item in Workflow.Requirement.NonFunctionalRequirements) { <li>@item</li> }</ul> }
+                            else { <p class="empty-analysis">None were explicitly stated.</p> }
+                        </section>
+                        <section class="analysis-section">
+                            <h4>Assumptions</h4>
+                            @if (Workflow.Requirement.Assumptions.Count > 0) { <ul>@foreach (var item in Workflow.Requirement.Assumptions) { <li>@item</li> }</ul> }
+                            else { <p class="empty-analysis">No assumptions were explicitly stated.</p> }
+                        </section>
+                        <section class="analysis-section">
+                            <h4>Security and privacy questions</h4>
+                            @if (Workflow.Requirement.SecurityQuestions.Count > 0) { <ul>@foreach (var item in Workflow.Requirement.SecurityQuestions) { <li>@item</li> }</ul> }
+                            else { <p class="empty-analysis">No unanswered security or privacy questions were identified.</p> }
+                        </section>
+                        <section class="analysis-section">
+                            <h4>Reliability and concurrency questions</h4>
+                            @if (Workflow.Requirement.ReliabilityAndConcurrencyQuestions.Count > 0) { <ul>@foreach (var item in Workflow.Requirement.ReliabilityAndConcurrencyQuestions) { <li>@item</li> }</ul> }
+                            else { <p class="empty-analysis">No unanswered reliability or concurrency questions were identified.</p> }
+                        </section>
+                        <section class="analysis-section">
+                            <h4>Unknowns and ambiguities</h4>
+                            @if (Workflow.Requirement.Unknowns.Count > 0) { <ul>@foreach (var item in Workflow.Requirement.Unknowns) { <li>@item</li> }</ul> }
+                            else { <p class="empty-analysis">No additional unknowns were identified.</p> }
+                        </section>
+                        <section class="analysis-section analysis-wide">
+                            <h4>Questions for the product owner or architect</h4>
+                            @if (Workflow.Requirement.ClarificationQuestions.Count > 0) { <ol>@foreach (var item in Workflow.Requirement.ClarificationQuestions) { <li>@item</li> }</ol> }
+                            else { <p class="empty-analysis">No clarification questions were generated.</p> }
+                        </section>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(Workflow.RequirementOutputPath))
                     {
-                        <strong>Acceptance criteria</strong>
-                        <ul>@foreach (var criterion in Workflow.Requirement.AcceptanceCriteria) { <li>@criterion.Description</li> }</ul>
+                        <div class="output-location"><strong>Saved output</strong><code>@Workflow.RequirementOutputPath</code></div>
                     }
-                    @if (!string.IsNullOrWhiteSpace(Workflow.OutputPath))
-                    {
-                        <div class="output-location"><strong>Saved output</strong><code>@Workflow.OutputPath</code></div>
-                    }
+                </div>
+            }
+            @if (Workflow.Impact is null && Workflow.State == EngineeringWorkflowState.AwaitingRequirementReview)
+            {
+                <div class="confirmation-bar">
+                    <div><strong>Review the Requirement Analysis output above, then continue.</strong><span>Check the summary, scope, acceptance criteria, assumptions, unknowns, and questions in the right-hand output column. Start Impact Analysis when you are satisfied.</span></div>
+                    <button class="run-button" @onclick="StartImpactAnalysisAsync" disabled="@(IsBusy)">
+                        @if (IsImpactRunning) { <span class="spinner"></span><span>Analyzing impact</span> }
+                        else { <span>Start Impact Analysis</span><span class="arrow">→</span> }
+                    </button>
                 </div>
             }
         </section>
     }
+
+    @if (Workflow?.Impact is not null)
+    {
+        <section class="result-panel impact-output-panel">
+            <div class="result-heading">
+                <div><div class="eyebrow">AGENT 02 · IMPACT ANALYSIS</div><h2>@Workflow.Impact.ChangeSummary</h2></div>
+                <span class="status complete"><i></i>Analysis complete</span>
+            </div>
+            <div class="analysis-grid impact-grid">
+                <section class="analysis-section analysis-wide">
+                    <h4>Confirmed impact</h4>
+                    @if (Workflow.Impact.ConfirmedImpact.Count > 0)
+                    {
+                        <ul>@foreach (var finding in Workflow.Impact.ConfirmedImpact) { <li><b>@finding.ImpactType</b>@finding.Description @foreach (var evidence in finding.Evidence) { <span class="impact-evidence">@evidence.FilePath @if (evidence.Symbols.Count > 0) { <text>· @string.Join(", ", evidence.Symbols)</text> }</span> }</li> }</ul>
+                    }
+                    else { <p class="empty-analysis">No confirmed repository impacts were supported by the supplied evidence.</p> }
+                </section>
+                <section class="analysis-section analysis-wide">
+                    <h4>Potential impact</h4>
+                    @if (Workflow.Impact.PotentialImpact.Count > 0) { <ul>@foreach (var finding in Workflow.Impact.PotentialImpact) { <li><b>@finding.ImpactType</b>@finding.Description @foreach (var evidence in finding.Evidence) { <span class="impact-evidence">@evidence.FilePath</span> }</li> }</ul> }
+                    else { <p class="empty-analysis">No potential impacts were identified.</p> }
+                </section>
+                <section class="analysis-section">
+                    <h4>API and contract impact</h4>
+                    @if (Workflow.Impact.APIAndContractImpact.Count > 0) { <ul>@foreach (var finding in Workflow.Impact.APIAndContractImpact) { <li>@finding.Description</li> }</ul> }
+                    else { <p class="empty-analysis">No API or contract impact was identified.</p> }
+                </section>
+                <section class="analysis-section">
+                    <h4>Security impact</h4>
+                    @if (Workflow.Impact.SecurityImpact.Count > 0) { <ul>@foreach (var finding in Workflow.Impact.SecurityImpact) { <li>@finding.Description</li> }</ul> }
+                    else { <p class="empty-analysis">No security impact was identified from the supplied context.</p> }
+                </section>
+                <section class="analysis-section">
+                    <h4>Concurrency and reliability</h4>
+                    @if (Workflow.Impact.ConcurrencyAndReliabilityImpact.Count > 0) { <ul>@foreach (var finding in Workflow.Impact.ConcurrencyAndReliabilityImpact) { <li>@finding.Description</li> }</ul> }
+                    else { <p class="empty-analysis">No concurrency or reliability impact was identified.</p> }
+                </section>
+                <section class="analysis-section">
+                    <h4>Dependencies</h4>
+                    @if (Workflow.Impact.Dependencies.Count > 0) { <ul>@foreach (var finding in Workflow.Impact.Dependencies) { <li>@finding.Description</li> }</ul> }
+                    else { <p class="empty-analysis">No dependency impact was identified.</p> }
+                </section>
+                <section class="analysis-section analysis-wide">
+                    <h4>Repository evidence</h4>
+                    @if (Workflow.Impact.RepositoryEvidence.Count > 0)
+                    {
+                        @foreach (var evidence in Workflow.Impact.RepositoryEvidence)
+                        {
+                            <div class="repository-evidence"><strong>@evidence.FilePath</strong>@if (evidence.Symbols.Count > 0) { <span>@string.Join(", ", evidence.Symbols)</span> }<pre>@evidence.Excerpt</pre></div>
+                        }
+                    }
+                    else { <p class="empty-analysis">The agent found no repository excerpts it could cite.</p> }
+                </section>
+                <section class="analysis-section analysis-wide">
+                    <h4>Test impact by acceptance criterion</h4>
+                    @if (Workflow.Impact.TestImpact.Count > 0) { <ol>@foreach (var test in Workflow.Impact.TestImpact) { <li><b>@(test.AcceptanceCriterionId ?? "No ID")</b><span>@test.AcceptanceCriterion<ul>@foreach (var suggestedTest in test.Tests) { <li>@suggestedTest</li> }</ul></span></li> }</ol> }
+                    else { <p class="empty-analysis">No acceptance criteria were available to map to tests.</p> }
+                </section>
+                <section class="analysis-section">
+                    <h4>Assumptions</h4>
+                    @if (Workflow.Impact.Assumptions.Count > 0) { <ul>@foreach (var item in Workflow.Impact.Assumptions) { <li>@item</li> }</ul> }
+                    else { <p class="empty-analysis">No assumptions were added.</p> }
+                </section>
+                <section class="analysis-section">
+                    <h4>Unknowns</h4>
+                    @if (Workflow.Impact.Unknowns.Count > 0) { <ul>@foreach (var item in Workflow.Impact.Unknowns) { <li>@item</li> }</ul> }
+                    else { <p class="empty-analysis">No additional unknowns were reported.</p> }
+                </section>
+                <section class="analysis-section analysis-wide">
+                    <h4>Recommended implementation sequence</h4>
+                    @if (Workflow.Impact.RecommendedImplementationSequence.Count > 0) { <ol>@foreach (var item in Workflow.Impact.RecommendedImplementationSequence) { <li>@item</li> }</ol> }
+                    else { <p class="empty-analysis">No implementation sequence was recommended.</p> }
+                </section>
+            </div>
+            <div class="session-artifacts">
+                <h4>Session files · verify the handoff and agent loop</h4>
+                <div><b>Requirement output</b><code>@Workflow.RequirementOutputPath</code></div>
+                <div><b>Requirement → Impact handoff</b><code>@Workflow.RequirementHandoffPath</code></div>
+                <div><b>Impact output</b><code>@Workflow.ImpactOutputPath</code></div>
+                <div><b>Agent loop trace</b><code>@Workflow.AgentLoopPath</code></div>
+            </div>
+        </section>
+    }
+    </div>
 
     <section class="result-panel activity-panel" aria-live="polite">
         <div class="result-heading">
@@ -127,7 +273,18 @@
                     <li class="activity-entry">
                         <time>@item.Timestamp.ToLocalTime().ToString("HH:mm:ss")</time>
                         <span class="activity-stage">@item.Stage</span>
-                        <span class="activity-message">@item.Message</span>
+                        <span class="activity-message">
+                            @item.Message
+                            @if (item.DeviceCodePrompt is { } prompt)
+                            {
+                                <span class="device-code-card">
+                                    <a href="@prompt.VerificationUri" target="_blank" rel="noopener noreferrer">Open Microsoft sign-in in Edge ↗</a>
+                                    <span>Sign in with the account for @prompt.Purpose, enter this code, then return here.</span>
+                                    <kbd>@prompt.UserCode</kbd>
+                                    <small>Code expires @prompt.ExpiresOn.ToLocalTime().ToString("HH:mm:ss")</small>
+                                </span>
+                            }
+                        </span>
                         @if (item.ElapsedMilliseconds is not null) { <span class="activity-duration">@FormatDuration(item.ElapsedMilliseconds.Value)</span> }
                     </li>
                 }
@@ -138,6 +295,7 @@
             <div class="current-operation"><span class="spinner"></span><span>@CurrentOperation</span><b>@ElapsedLabel</b></div>
         }
     </section>
+    </div>
 
     <footer><span>INVESTEC · AGENTIC SDLC · DAY 4</span><span>Azure DevOps <b>↔</b> .NET Orchestrator <b>↔</b> Requirement Analysis</span></footer>
 </main>
@@ -146,7 +304,8 @@
     private string WorkItemId { get; set; } = "4";
     private bool IsFetching { get; set; }
     private bool IsRunning { get; set; }
-    private bool IsBusy => IsFetching || IsRunning;
+    private bool IsImpactRunning { get; set; }
+    private bool IsBusy => IsFetching || IsRunning || IsImpactRunning;
     private string? ErrorMessage { get; set; }
     private string? CurrentOperation { get; set; }
     private string ElapsedLabel { get; set; } = "00:00";
@@ -159,14 +318,19 @@
     private CancellationTokenSource? _pollCancellation;
     private CancellationTokenSource? _tickerCancellation;
     private int _serverLogCount;
+    private string? _workflowPromptCode;
 
-    private AgentStatusView AgentStatus => IsRunning
+    private AgentStatusView RequirementAgentStatus => IsRunning
         ? new("Running", "active")
-        : Workflow?.State == EngineeringWorkflowState.Failed
+        : Workflow?.State == EngineeringWorkflowState.Failed && Workflow.CompletedAgentCount == 0
             ? new("Failed", "failed")
-            : Workflow?.CompletedAgentCount > 0
-                ? new("Complete", "complete")
-                : new("Waiting", "waiting");
+            : Workflow?.CompletedAgentCount > 0 ? new("Complete", "complete") : new("Waiting", "waiting");
+
+    private AgentStatusView ImpactAgentStatus => IsImpactRunning
+        ? new("Running", "active")
+        : Workflow?.Impact is not null ? new("Complete", "complete")
+        : Workflow?.State == EngineeringWorkflowState.Failed && Workflow.CompletedAgentCount > 0
+            ? new("Failed", "failed") : new("Waiting", "waiting");
 
     private async Task FetchWorkItemAsync()
     {
@@ -198,15 +362,15 @@
                 return;
             }
 
-            var data = await response.Content.ReadFromJsonAsync<FetchWorkItemResponse>();
-            if (data?.WorkItem is null || data.FetchToken == Guid.Empty)
-                throw new InvalidOperationException("The API returned no work item or confirmation token.");
-
-            FetchedWorkItem = data.WorkItem;
-            FetchToken = data.FetchToken;
-            AddLocalLog("Azure DevOps", $"Fetched '{data.WorkItem.Title}' ({data.WorkItem.Type}, {data.WorkItem.State}); assigned to {data.WorkItem.AssignedToOrUnassigned}.", (long)Elapsed.TotalMilliseconds);
-            CurrentOperation = null;
+            var started = await response.Content.ReadFromJsonAsync<FetchOperationStarted>();
+            if (started is null || started.OperationId == Guid.Empty)
+                throw new InvalidOperationException("The API did not return a work item fetch operation ID.");
+            _pollCancellation?.Cancel();
+            _pollCancellation?.Dispose();
+            _pollCancellation = new CancellationTokenSource();
+            await PollFetchOperationAsync(client, started.OperationId, _pollCancellation.Token);
         }
+        catch (OperationCanceledException) when (_pollCancellation?.IsCancellationRequested == true) { }
         catch (Exception ex)
         {
             ErrorMessage = ex.Message;
@@ -221,6 +385,51 @@
         }
     }
 
+    private async Task PollFetchOperationAsync(HttpClient client, Guid operationId, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            using var response = await client.GetAsync($"api/work-items/fetch-operations/{operationId}", cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                ErrorMessage = await ReadError(response);
+                return;
+            }
+
+            var data = await response.Content.ReadFromJsonAsync<FetchOperationStatus>(cancellationToken);
+            if (data is null) throw new InvalidOperationException("The API returned an empty work item fetch status.");
+            while (_serverLogCount < data.ActivityLog.Count)
+            {
+                var entry = data.ActivityLog[_serverLogCount++];
+                ActivityLog.Add(new ActivityView(entry.Timestamp, entry.Stage, entry.Message,
+                    DeviceCodePrompt: entry.DeviceCodePrompt));
+            }
+
+            CurrentOperation = data.Status == "AwaitingSignIn"
+                ? "Azure DevOps sign-in required. Complete sign-in in the Edge tab; fetching will continue automatically."
+                : "Fetching the work item from Azure DevOps…";
+
+            if (data.Status == "Succeeded")
+            {
+                FetchedWorkItem = data.WorkItem;
+                FetchToken = data.FetchToken;
+                if (FetchedWorkItem is null || FetchToken is null)
+                    throw new InvalidOperationException("The completed fetch returned no work item confirmation.");
+                CurrentOperation = null;
+                return;
+            }
+            if (data.Status == "Failed")
+            {
+                ErrorMessage = data.Error ?? "Azure DevOps work item fetch failed.";
+                CurrentOperation = null;
+                return;
+            }
+
+            await InvokeAsync(StateHasChanged);
+            await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+        }
+    }
+
     private async Task StartRequirementAnalysisAsync()
     {
         if (FetchedWorkItem is null || FetchToken is null) return;
@@ -228,6 +437,7 @@
         Workflow = null;
         ActivityLog.Clear();
         _serverLogCount = 0;
+        _workflowPromptCode = null;
         IsRunning = true;
         CurrentOperation = "Starting Requirement Analysis with the fetched work item…";
         StartElapsedClock();
@@ -273,7 +483,49 @@
         }
     }
 
-    private async Task PollWorkflowAsync(HttpClient client, Guid workflowId, CancellationToken cancellationToken)
+    private async Task StartImpactAnalysisAsync()
+    {
+        if (Workflow is null || Workflow.State != EngineeringWorkflowState.AwaitingRequirementReview) return;
+        ErrorMessage = null;
+        IsImpactRunning = true;
+        CurrentOperation = "Writing the Requirement Analysis handoff and starting Impact Analysis…";
+        StartElapsedClock();
+        AddLocalLog("User confirmation", "You confirmed the Requirement Analysis output and requested the Impact Agent handoff.");
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            using var client = CreateClient();
+            using var response = await client.PostAsync($"api/workflows/{Workflow.WorkflowId}/impact-analysis", content: null);
+            if (!response.IsSuccessStatusCode)
+            {
+                ErrorMessage = await ReadError(response);
+                AddLocalLog("Impact Analysis", $"Could not start the agent: {ErrorMessage}");
+                return;
+            }
+
+            _pollCancellation?.Cancel();
+            _pollCancellation?.Dispose();
+            _pollCancellation = new CancellationTokenSource();
+            await PollWorkflowAsync(client, Workflow.WorkflowId, _pollCancellation.Token, waitForImpactToStart: true);
+        }
+        catch (OperationCanceledException) when (_pollCancellation?.IsCancellationRequested == true) { }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+            AddLocalLog("Impact Analysis", $"Agent request failed: {ex.Message}");
+        }
+        finally
+        {
+            IsImpactRunning = false;
+            StopElapsedClock();
+            CurrentOperation = null;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task PollWorkflowAsync(HttpClient client, Guid workflowId, CancellationToken cancellationToken,
+        bool waitForImpactToStart = false)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -292,10 +544,24 @@
                 var entry = data.ActivityLog[_serverLogCount++];
                 ActivityLog.Add(new ActivityView(entry.Timestamp, entry.Stage, entry.Message, entry.ElapsedMilliseconds));
             }
-            CurrentOperation = Workflow.IsTerminal ? null : ActivityLog.LastOrDefault()?.Message ?? "The orchestrator is processing the work item…";
+            if (data.DeviceCodePrompt is { } prompt && _workflowPromptCode != prompt.UserCode)
+            {
+                _workflowPromptCode = prompt.UserCode;
+                ActivityLog.Add(new ActivityView(DateTimeOffset.UtcNow, "Microsoft sign-in",
+                    $"Authentication is required for {prompt.Purpose}. Open the sign-in page, enter the code, then return here; the Foundry request will continue automatically.",
+                    DeviceCodePrompt: prompt));
+            }
+            var awaitingImpactStart = waitForImpactToStart
+                && Workflow.State == EngineeringWorkflowState.AwaitingRequirementReview;
+            CurrentOperation = Workflow.IsTerminal && !awaitingImpactStart ? null
+                : awaitingImpactStart
+                    ? "Impact Analysis was requested. Waiting for the orchestrator to start the agent…"
+                : data.DeviceCodePrompt is not null
+                    ? "Foundry sign-in required. Complete Microsoft sign-in in Edge; the agent request will continue automatically."
+                    : ActivityLog.LastOrDefault()?.Message ?? "The orchestrator is processing the work item…";
             await InvokeAsync(StateHasChanged);
 
-            if (Workflow.IsTerminal) return;
+            if (Workflow.IsTerminal && !awaitingImpactStart) return;
             await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken);
         }
     }
@@ -371,7 +637,13 @@
         StopElapsedClock();
     }
 
-    private sealed record FetchWorkItemResponse(Guid FetchToken, FetchedWorkItemDto WorkItem);
+    private sealed record FetchOperationStarted(Guid OperationId);
+    private sealed record FetchOperationStatus(Guid OperationId, string WorkItemId, string Status, string? Error,
+        FetchedWorkItemDto? WorkItem, Guid? FetchToken, AzureDeviceCodePromptDto? DeviceCodePrompt,
+        IReadOnlyList<FetchActivityDto> ActivityLog);
+    private sealed record FetchActivityDto(DateTimeOffset Timestamp, string Stage, string Message,
+        AzureDeviceCodePromptDto? DeviceCodePrompt = null);
+    private sealed record AzureDeviceCodePromptDto(string VerificationUri, string UserCode, string Purpose, DateTimeOffset ExpiresOn);
     private sealed record FetchedWorkItemDto(string WorkItemId, string Content, bool SensitiveContentRedacted,
         string Title, string Type, string State, string AssignedTo, string Description, string AcceptanceCriteria)
     {
@@ -379,20 +651,26 @@
     }
     private sealed record WorkflowStarted(Guid WorkflowId);
     private sealed record AgentStatusView(string Label, string Css);
-    private sealed record ActivityView(DateTimeOffset Timestamp, string Stage, string Message, long? ElapsedMilliseconds = null);
+    private sealed record ActivityView(DateTimeOffset Timestamp, string Stage, string Message, long? ElapsedMilliseconds = null,
+        AzureDeviceCodePromptDto? DeviceCodePrompt = null);
     private sealed record WorkflowActivityEvent(DateTimeOffset Timestamp, string Stage, string Message, long? ElapsedMilliseconds = null);
     private sealed record WorkflowStatus(Guid InstanceId, string WorkItemId, EngineeringWorkflowState CurrentState,
         IReadOnlyList<WorkflowTransition> TransitionHistory, FetchedWorkItemDto? WorkItem,
-        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement, string? OutputPath,
-        IReadOnlyList<WorkflowActivityEvent> ActivityLog);
+        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement, string? RequirementOutputPath,
+        Investec.AgenticSdlc.Agents.ImpactAnalysisResult? Impact, string? RequirementHandoffPath,
+        string? ImpactOutputPath, string? AgentLoopPath, IReadOnlyList<WorkflowActivityEvent> ActivityLog,
+        AzureDeviceCodePromptDto? DeviceCodePrompt);
     private sealed record WorkflowTransition(DateTimeOffset Timestamp, EngineeringWorkflowState NewState, string Reason);
     private sealed record WorkflowView(Guid WorkflowId, string WorkItemId, EngineeringWorkflowState State,
         int CompletedAgentCount, IReadOnlyList<WorkflowTransition> Transitions, FetchedWorkItemDto? WorkItem,
-        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement, string? OutputPath)
+        Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement, string? RequirementOutputPath,
+        Investec.AgenticSdlc.Agents.ImpactAnalysisResult? Impact, string? RequirementHandoffPath,
+        string? ImpactOutputPath, string? AgentLoopPath)
     {
         public string StateLabel => State switch
         {
             EngineeringWorkflowState.AwaitingRequirementReview => "Requirement analysis complete",
+            EngineeringWorkflowState.AwaitingSpecificationApproval => "Impact analysis complete",
             EngineeringWorkflowState.Failed => "Workflow needs attention",
             _ => State.ToString()
         };
@@ -402,6 +680,7 @@
         public string Message => State switch
         {
             EngineeringWorkflowState.AwaitingRequirementReview => "The validated result is ready. Review the analysis and the saved output file below.",
+            EngineeringWorkflowState.AwaitingSpecificationApproval => "Both agent outputs are ready. Review the Requirement-to-Impact handoff and session files below.",
             EngineeringWorkflowState.Failed => Transitions.LastOrDefault()?.Reason ?? "The workflow failed. Review the activity log for details.",
             _ => "The Requirement Analysis agent is working. Progress appears in the activity log."
         };
@@ -410,11 +689,14 @@
             var completed = status.CurrentState switch
             {
                 EngineeringWorkflowState.RequirementAnalysed or EngineeringWorkflowState.AwaitingRequirementReview => 1,
-                EngineeringWorkflowState.Failed => status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.RequirementAnalysed) ? 1 : 0,
+                EngineeringWorkflowState.ImpactAnalysed or EngineeringWorkflowState.AwaitingSpecificationApproval => 2,
+                EngineeringWorkflowState.Failed => status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.ImpactAnalysed)
+                    ? 2 : status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.RequirementAnalysed) ? 1 : 0,
                 _ => 0
             };
             return new WorkflowView(status.InstanceId, status.WorkItemId, status.CurrentState, completed,
-                status.TransitionHistory, status.WorkItem, status.Requirement, status.OutputPath);
+                status.TransitionHistory, status.WorkItem, status.Requirement, status.RequirementOutputPath,
+                status.Impact, status.RequirementHandoffPath, status.ImpactOutputPath, status.AgentLoopPath);
         }
     }
 }

@@ -58,17 +58,54 @@ public interface IEngineeringWorkflowTestRunner
 public interface IRequirementAnalysisOutputStore
 {
     Task<string> SaveAsync(
+        Guid sessionId,
         EngineeringWorkflowWorkItem workItem,
         RequirementAnalysisResult result,
         CancellationToken cancellationToken);
 }
 
+public interface IWorkflowSessionArtifactStore
+{
+    string SaveRequirementToImpactHandoff(RequirementToImpactHandoff handoff);
+    RequirementToImpactHandoff ReadRequirementToImpactHandoff(string path);
+    string SaveImpactOutput(Guid sessionId, string workItemId, ImpactAnalysisResult result);
+    string GetAgentLoopPath(Guid sessionId);
+    void AppendAgentLoopEvent(Guid sessionId, WorkflowActivityEvent activity);
+}
+
+public sealed record RequirementToImpactHandoff(
+    int SchemaVersion,
+    Guid SessionId,
+    string WorkItemId,
+    DateTimeOffset CreatedAtUtc,
+    string FromAgent,
+    string ToAgent,
+    string RequirementOutputPath,
+    RequirementAnalysisResult RequirementAnalysis);
+
 public sealed record WorkflowActivityEvent(DateTimeOffset Timestamp, string Stage, string Message, long? ElapsedMilliseconds = null);
 
 public sealed class InMemoryRequirementAnalysisOutputStore : IRequirementAnalysisOutputStore
 {
-    public Task<string> SaveAsync(EngineeringWorkflowWorkItem workItem, RequirementAnalysisResult result, CancellationToken cancellationToken)
+    public Task<string> SaveAsync(Guid sessionId, EngineeringWorkflowWorkItem workItem, RequirementAnalysisResult result, CancellationToken cancellationToken)
         => Task.FromResult("In-memory only (no local file store configured).");
+}
+
+public sealed class InMemoryWorkflowSessionArtifactStore : IWorkflowSessionArtifactStore
+{
+    private readonly ConcurrentDictionary<string, RequirementToImpactHandoff> _handoffs = new(StringComparer.Ordinal);
+    public string SaveRequirementToImpactHandoff(RequirementToImpactHandoff handoff)
+    {
+        var path = $"In-memory handoff for session {handoff.SessionId:N}";
+        _handoffs[path] = handoff;
+        return path;
+    }
+    public RequirementToImpactHandoff ReadRequirementToImpactHandoff(string path)
+        => _handoffs.TryGetValue(path, out var handoff) ? handoff : throw new FileNotFoundException("The requirement-to-impact handoff is missing.", path);
+    public string SaveImpactOutput(Guid sessionId, string workItemId, ImpactAnalysisResult result)
+        => $"In-memory Impact Analysis output for session {sessionId:N}";
+    public string GetAgentLoopPath(Guid sessionId) => $"In-memory agent loop for session {sessionId:N}";
+    public void AppendAgentLoopEvent(Guid sessionId, WorkflowActivityEvent activity) { }
 }
 
 public sealed class FoundryEngineeringWorkflowAgentInvoker : IEngineeringWorkflowAgentInvoker
@@ -184,9 +221,12 @@ public sealed class EngineeringWorkflowService
     private readonly IEngineeringWorkflowTestRunner _testRunner;
     private readonly EngineeringWorkflowStateMachine _stateMachine;
     private readonly IRequirementAnalysisOutputStore _outputStore;
+    private readonly IWorkflowSessionArtifactStore _sessionArtifacts;
     private readonly ConcurrentDictionary<Guid, WorkflowPreparation> _preparations = new();
     private readonly ConcurrentDictionary<Guid, RequirementExecutionResult> _requirementResults = new();
+    private readonly ConcurrentDictionary<Guid, ImpactExecutionResult> _impactResults = new();
     private readonly ConcurrentDictionary<Guid, ConcurrentQueue<WorkflowActivityEvent>> _activityLogs = new();
+    private readonly ConcurrentDictionary<Guid, byte> _impactRunsInProgress = new();
     private readonly ConcurrentDictionary<Guid, byte> _continuationsInProgress = new();
     private readonly object _continuationSync = new();
 
@@ -196,7 +236,8 @@ public sealed class EngineeringWorkflowService
         IEngineeringWorkflowAgentInvoker agents,
         IEngineeringWorkflowTestRunner testRunner,
         EngineeringWorkflowStateMachine stateMachine,
-        IRequirementAnalysisOutputStore? outputStore = null)
+        IRequirementAnalysisOutputStore? outputStore = null,
+        IWorkflowSessionArtifactStore? sessionArtifacts = null)
     {
         _workItemProvider = workItemProvider ?? throw new ArgumentNullException(nameof(workItemProvider));
         _contextProvider = contextProvider ?? throw new ArgumentNullException(nameof(contextProvider));
@@ -204,6 +245,7 @@ public sealed class EngineeringWorkflowService
         _testRunner = testRunner ?? throw new ArgumentNullException(nameof(testRunner));
         _stateMachine = stateMachine ?? throw new ArgumentNullException(nameof(stateMachine));
         _outputStore = outputStore ?? new InMemoryRequirementAnalysisOutputStore();
+        _sessionArtifacts = sessionArtifacts ?? new InMemoryWorkflowSessionArtifactStore();
     }
 
     public EngineeringWorkflowInstance GetWorkflow(Guid workflowInstanceId)
@@ -213,6 +255,9 @@ public sealed class EngineeringWorkflowService
 
     public RequirementExecutionResult? GetRequirementResult(Guid workflowInstanceId)
         => _requirementResults.TryGetValue(workflowInstanceId, out var result) ? result : null;
+
+    public ImpactExecutionResult? GetImpactResult(Guid workflowInstanceId)
+        => _impactResults.TryGetValue(workflowInstanceId, out var result) ? result : null;
 
     public IReadOnlyList<WorkflowActivityEvent> GetActivityLog(Guid workflowInstanceId)
         => _activityLogs.TryGetValue(workflowInstanceId, out var log) ? log.ToArray() : [];
@@ -246,38 +291,38 @@ public sealed class EngineeringWorkflowService
         ArgumentException.ThrowIfNullOrWhiteSpace(workItemId);
         var workflow = _stateMachine.CreateWorkflow(workItemId, workflowInstanceId);
         var activityLog = _activityLogs.GetOrAdd(workflow.InstanceId, _ => new ConcurrentQueue<WorkflowActivityEvent>());
-        Log(activityLog, "Orchestrator", "Requirement-only workflow started.");
+        Log(workflow.InstanceId, activityLog, "Orchestrator", "Requirement Analysis session started.");
         var step = "work item retrieval";
 
         try
         {
             var workItemStarted = Stopwatch.GetTimestamp();
-            Log(activityLog, "Azure DevOps", reviewedWorkItem is null
+            Log(workflow.InstanceId, activityLog, "Azure DevOps", reviewedWorkItem is null
                 ? $"Fetching work item #{workItemId} from the configured project."
                 : $"Using the work item #{workItemId} already fetched and shown for user confirmation.");
             var workItem = RequireResult(
                 reviewedWorkItem ?? await _workItemProvider.GetByIdAsync(workItemId, cancellationToken),
                 "The work item provider returned no work item.");
             ValidateWorkItem(workItem, workItemId);
-            Log(activityLog, "Azure DevOps", $"Fetched '{workItem.Title}' ({workItem.Type}, {workItem.State}); assignee: {workItem.AssignedToOrUnassigned}.",
+            Log(workflow.InstanceId, activityLog, "Azure DevOps", $"Fetched '{workItem.Title}' ({workItem.Type}, {workItem.State}); assignee: {workItem.AssignedToOrUnassigned}.",
                 (long)Stopwatch.GetElapsedTime(workItemStarted).TotalMilliseconds);
 
             step = "requirement analysis";
             var agentStarted = Stopwatch.GetTimestamp();
-            Log(activityLog, "Requirement Analysis", "Agent started. Preparing a redacted input from the fetched work item fields.");
-            Log(activityLog, "Requirement Analysis", "Input includes the title, type, state, description, and acceptance criteria. No source files are read or processed in this phase.");
-            Log(activityLog, "Azure AI Foundry", $"Sending the work item input to deployment '{Environment.GetEnvironmentVariable("AZURE_AI_MODEL_DEPLOYMENT_NAME") ?? "configured deployment"}'. Waiting for the agent response.");
+            Log(workflow.InstanceId, activityLog, "Requirement Analysis", "Agent started. Preparing a redacted input from the fetched work item fields.");
+            Log(workflow.InstanceId, activityLog, "Requirement Analysis", "Input includes the title, type, state, description, and acceptance criteria. No source files are read or processed in this phase.");
+            Log(workflow.InstanceId, activityLog, "Azure AI Foundry", $"Sending the work item input to deployment '{Environment.GetEnvironmentVariable("AZURE_AI_MODEL_DEPLOYMENT_NAME") ?? "configured deployment"}'. Waiting for the agent response.");
             var requirement = RequireResult(
                 await _agents.AnalyzeRequirementAsync(workItem, cancellationToken),
                 "Requirement analysis returned no result.");
-            Log(activityLog, "Requirement Analysis", "Response received. Validating its structure and confirming it refers to the requested work item.",
+            Log(workflow.InstanceId, activityLog, "Requirement Analysis", "Response received. Validating its structure and confirming it refers to the requested work item.",
                 (long)Stopwatch.GetElapsedTime(agentStarted).TotalMilliseconds);
             requirement = RequirementAnalysisAgent.ParseAndValidate(
                 SerializeForValidation(requirement),
                 workItemId);
             var saveStarted = Stopwatch.GetTimestamp();
-            var outputPath = await _outputStore.SaveAsync(workItem, requirement, cancellationToken);
-            Log(activityLog, "Output", $"Validated requirement result saved to {outputPath}.",
+            var outputPath = await _outputStore.SaveAsync(workflow.InstanceId, workItem, requirement, cancellationToken);
+            Log(workflow.InstanceId, activityLog, "Output", $"Validated requirement result saved to {outputPath}.",
                 (long)Stopwatch.GetElapsedTime(saveStarted).TotalMilliseconds);
             _requirementResults[workflow.InstanceId] = new RequirementExecutionResult(workItem, requirement, outputPath);
             workflow = _stateMachine.Transition(
@@ -295,14 +340,119 @@ public sealed class EngineeringWorkflowService
         }
         catch (Exception failure)
         {
-            Log(activityLog, step, $"Failed: {failure.Message}");
+            Log(workflow.InstanceId, activityLog, step, $"Failed: {failure.Message}");
             MarkFailed(workflow.InstanceId, step, failure);
             throw;
         }
     }
 
-    private static void Log(ConcurrentQueue<WorkflowActivityEvent> log, string stage, string message, long? elapsedMilliseconds = null)
-        => log.Enqueue(new WorkflowActivityEvent(DateTimeOffset.UtcNow, stage, message, elapsedMilliseconds));
+    private void Log(Guid sessionId, ConcurrentQueue<WorkflowActivityEvent> log, string stage, string message, long? elapsedMilliseconds = null)
+    {
+        var activity = new WorkflowActivityEvent(DateTimeOffset.UtcNow, stage, message, elapsedMilliseconds);
+        log.Enqueue(activity);
+        _sessionArtifacts.AppendAgentLoopEvent(sessionId, activity);
+    }
+
+    public async Task<ImpactExecutionResult> StartImpactAnalysisAsync(
+        Guid workflowInstanceId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_impactRunsInProgress.TryAdd(workflowInstanceId, 0))
+            throw new InvalidOperationException("Impact Analysis is already running for this session.");
+
+        var workflow = _stateMachine.GetWorkflow(workflowInstanceId);
+        if (workflow.CurrentState != EngineeringWorkflowState.AwaitingRequirementReview)
+        {
+            _impactRunsInProgress.TryRemove(workflowInstanceId, out _);
+            throw new InvalidOperationException("Complete Requirement Analysis and review its output before starting Impact Analysis.");
+        }
+
+        if (!_requirementResults.TryGetValue(workflowInstanceId, out var requirementResult))
+        {
+            _impactRunsInProgress.TryRemove(workflowInstanceId, out _);
+            throw new InvalidOperationException("The Requirement Analysis result is not available for this session.");
+        }
+
+        var activityLog = _activityLogs.GetOrAdd(workflowInstanceId, _ => new ConcurrentQueue<WorkflowActivityEvent>());
+        var step = "repository context retrieval";
+        try
+        {
+            _stateMachine.Transition(workflowInstanceId, EngineeringWorkflowState.ImpactAnalysisInProgress,
+                WorkflowAgent, "The user started Impact Analysis from the reviewed Requirement Analysis result.");
+            Log(workflowInstanceId, activityLog, "Impact Analysis", "Starting the Impact Agent after the user confirmed the Requirement Analysis handoff.");
+            Log(workflowInstanceId, activityLog, "Repository context", "Reading the approved local source context for Impact Analysis.");
+            var contextStarted = Stopwatch.GetTimestamp();
+            var context = RequireResult(
+                await _contextProvider.GetContextAsync(requirementResult.WorkItem, cancellationToken),
+                "The repository context provider returned no context.");
+            ValidateRepositoryContext(context);
+            Log(workflowInstanceId, activityLog, "Repository context",
+                $"Prepared {context.RepositoryFiles.Count} source files, {context.ApiContracts.Count} API/contract entries, and {context.DependencyMetadata.Count} dependency entries for analysis.",
+                (long)Stopwatch.GetElapsedTime(contextStarted).TotalMilliseconds);
+            foreach (var file in context.RepositoryFiles)
+                Log(workflowInstanceId, activityLog, "Repository file", $"Included {file.FilePath} ({file.Content.Length} characters, {file.Symbols.Count} symbols).");
+
+            step = "requirement-to-impact handoff";
+            var handoff = new RequirementToImpactHandoff(
+                SchemaVersion: 1,
+                SessionId: workflowInstanceId,
+                WorkItemId: requirementResult.WorkItem.WorkItemId,
+                CreatedAtUtc: DateTimeOffset.UtcNow,
+                FromAgent: "Requirement Analysis",
+                ToAgent: "Impact Analysis",
+                RequirementOutputPath: requirementResult.OutputPath,
+                RequirementAnalysis: requirementResult.Requirement);
+            var handoffPath = _sessionArtifacts.SaveRequirementToImpactHandoff(handoff);
+            Log(workflowInstanceId, activityLog, "Agent handoff", $"Saved Requirement Analysis → Impact Analysis handoff to {handoffPath}.");
+
+            // Read the persisted artifact back and use that exact payload as the next agent's requirement input.
+            var persistedHandoff = _sessionArtifacts.ReadRequirementToImpactHandoff(handoffPath);
+            if (persistedHandoff.SessionId != workflowInstanceId
+                || !string.Equals(persistedHandoff.WorkItemId, requirementResult.WorkItem.WorkItemId, StringComparison.Ordinal)
+                || !string.Equals(persistedHandoff.FromAgent, "Requirement Analysis", StringComparison.Ordinal)
+                || !string.Equals(persistedHandoff.ToAgent, "Impact Analysis", StringComparison.Ordinal))
+                throw new InvalidDataException("The persisted agent handoff does not match this session.");
+
+            var handoffRequirement = RequirementAnalysisAgent.ParseAndValidate(
+                SerializeForValidation(persistedHandoff.RequirementAnalysis), persistedHandoff.WorkItemId);
+            Log(workflowInstanceId, activityLog, "Agent handoff", "Reloaded and validated the requirement JSON from the handoff file. This persisted payload will be passed to the Impact Agent.");
+
+            step = "impact analysis";
+            var agentStarted = Stopwatch.GetTimestamp();
+            Log(workflowInstanceId, activityLog, "Impact Analysis", "Agent started. Analyzing the handoff against repository files, API contracts, and dependencies.");
+            Log(workflowInstanceId, activityLog, "Azure AI Foundry", $"Sending the handoff to deployment '{Environment.GetEnvironmentVariable("AZURE_AI_MODEL_DEPLOYMENT_NAME") ?? "configured deployment"}'. Waiting for the Impact Agent response.");
+            var impact = RequireResult(
+                await _agents.AnalyzeImpactAsync(handoffRequirement, context, cancellationToken),
+                "Impact Analysis returned no result.");
+            Log(workflowInstanceId, activityLog, "Impact Analysis", "Response received. Validating evidence, impacts, and acceptance-criteria coverage.",
+                (long)Stopwatch.GetElapsedTime(agentStarted).TotalMilliseconds);
+            impact = ImpactAnalysisAgent.ParseAndValidate(
+                SerializeForValidation(impact), handoffRequirement, context.RepositoryFiles, context.DependencyMetadata);
+
+            var outputPath = _sessionArtifacts.SaveImpactOutput(workflowInstanceId, workflow.WorkItemId, impact);
+            Log(workflowInstanceId, activityLog, "Output", $"Validated Impact Analysis result saved to {outputPath}.");
+            var loopPath = _sessionArtifacts.GetAgentLoopPath(workflowInstanceId);
+            _stateMachine.Transition(workflowInstanceId, EngineeringWorkflowState.ImpactAnalysed,
+                WorkflowAgent, "Impact Analysis completed from the persisted Requirement Analysis handoff.");
+            _stateMachine.Transition(workflowInstanceId, EngineeringWorkflowState.AwaitingSpecificationApproval,
+                WorkflowAgent, "Impact Analysis is complete. Review both agent outputs and the handoff artifacts.");
+
+            var result = new ImpactExecutionResult(requirementResult, impact, handoffPath, outputPath, loopPath);
+            _impactResults[workflowInstanceId] = result;
+            Log(workflowInstanceId, activityLog, "Orchestrator", "Two-agent session is ready for human review.");
+            return result;
+        }
+        catch (Exception failure)
+        {
+            Log(workflowInstanceId, activityLog, step, $"Failed: {failure.Message}");
+            MarkFailed(workflowInstanceId, step, failure);
+            throw;
+        }
+        finally
+        {
+            _impactRunsInProgress.TryRemove(workflowInstanceId, out _);
+        }
+    }
 
     public EngineeringWorkflowInstance RecordSpecificationApproval(
         Guid workflowInstanceId,
@@ -798,6 +948,13 @@ public sealed record RequirementExecutionResult(
     EngineeringWorkflowWorkItem WorkItem,
     RequirementAnalysisResult Requirement,
     string OutputPath);
+
+public sealed record ImpactExecutionResult(
+    RequirementExecutionResult RequirementExecution,
+    ImpactAnalysisResult Impact,
+    string HandoffPath,
+    string OutputPath,
+    string AgentLoopPath);
 
 public sealed record EngineeringWorkflowReviewBundle(
     ConventionalCodeReviewReport ConventionalCodeReview,

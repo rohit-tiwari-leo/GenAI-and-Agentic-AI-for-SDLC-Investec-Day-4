@@ -93,6 +93,27 @@ public class EngineeringWorkflowServiceTests
             .Count(transition => transition.NewState == EngineeringWorkflowState.RequirementAnalysed));
     }
 
+    [Fact]
+    public async Task StartImpactAnalysisAsync_ReloadsPersistedHandoffBeforeCallingImpactAgent()
+    {
+        var fixture = CreateFixture();
+        var preparation = await fixture.Service.StartAsync("WI-200");
+
+        var result = await fixture.Service.StartImpactAnalysisAsync(preparation.Workflow.InstanceId);
+
+        Assert.Equal(["work-item", "requirement", "context", "impact"], fixture.Events);
+        Assert.Equal(EngineeringWorkflowState.AwaitingSpecificationApproval,
+            fixture.Service.GetWorkflow(preparation.Workflow.InstanceId).CurrentState);
+        Assert.Equal(preparation.Requirement, result.RequirementExecution.Requirement);
+        Assert.Equal(preparation.Requirement.WorkItemId, fixture.Agents.LastImpactRequirement?.WorkItemId);
+        Assert.Equal(preparation.Requirement.Summary, fixture.Agents.LastImpactRequirement?.Summary);
+        Assert.Equal(preparation.Requirement.AcceptanceCriteria[0].Description,
+            fixture.Agents.LastImpactRequirement?.AcceptanceCriteria[0].Description);
+        Assert.Contains("handoff", result.HandoffPath, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Impact Analysis output", result.OutputPath, StringComparison.Ordinal);
+        Assert.NotNull(fixture.Service.GetImpactResult(preparation.Workflow.InstanceId));
+    }
+
     private static WorkflowFixture CreateFixture()
     {
         var events = new List<string>();
@@ -171,6 +192,7 @@ public class EngineeringWorkflowServiceTests
     private sealed class FakeAgentInvoker(List<string> events) : IEngineeringWorkflowAgentInvoker
     {
         public RequirementAnalysisResult? RequirementResult { get; set; } = CreateRequirement();
+        public RequirementAnalysisResult? LastImpactRequirement { get; private set; }
         public SecureDevelopmentReviewReport? SecureReviewResult { get; set; } = CreateSecureReview();
 
         public Task<RequirementAnalysisResult?> AnalyzeRequirementAsync(
@@ -187,6 +209,7 @@ public class EngineeringWorkflowServiceTests
             CancellationToken cancellationToken)
         {
             events.Add("impact");
+            LastImpactRequirement = requirement;
             return Task.FromResult<ImpactAnalysisResult?>(CreateImpact());
         }
 

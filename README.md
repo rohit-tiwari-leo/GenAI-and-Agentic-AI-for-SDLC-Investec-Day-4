@@ -18,8 +18,8 @@ Requirements: .NET 10 SDK, access to the configured Azure DevOps project, and ac
 
    ```json
    {
-     "FOUNDRY_PROJECT_ENDPOINT": "https://<foundry-resource>.services.ai.azure.com/api/projects/<project>",
-     "AZURE_AI_MODEL_DEPLOYMENT_NAME": "<deployment-name>",
+     "FOUNDRY_PROJECT_ENDPOINT": "https://prj-investec-agentic-sd-resource.services.ai.azure.com/api/projects/prj-investec-agentic-sdlc-day3",
+     "AZURE_AI_MODEL_DEPLOYMENT_NAME": "gpt-6-luna-investec-day3",
      "ADO_ORGANIZATION_URL": "https://dev.azure.com/<organization>",
      "ADO_PROJECT_NAME": "<project-name>"
    }

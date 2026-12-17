@@ -93,6 +93,10 @@ public sealed class EngineeringWorkflowStateMachine
                 EngineeringWorkflowState.Rejected,
                 EngineeringWorkflowState.Failed),
             [EngineeringWorkflowState.AwaitingRequirementReview] = States(
+                EngineeringWorkflowState.ImpactAnalysisInProgress,
+                EngineeringWorkflowState.Failed),
+            [EngineeringWorkflowState.ImpactAnalysisInProgress] = States(
+                EngineeringWorkflowState.ImpactAnalysed,
                 EngineeringWorkflowState.Failed),
             [EngineeringWorkflowState.ImpactAnalysed] = States(
                 EngineeringWorkflowState.AwaitingSpecificationApproval,

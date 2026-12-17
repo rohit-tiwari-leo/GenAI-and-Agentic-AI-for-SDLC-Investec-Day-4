@@ -24,8 +24,12 @@ builder.Services.AddTransient<RequirementAnalysisAgent>();
 builder.Services.AddSingleton<IEngineeringWorkflowRepository, InMemoryEngineeringWorkflowRepository>();
 builder.Services.AddSingleton<EngineeringWorkflowStateMachine>();
 builder.Services.AddSingleton<WorkItemFetchConfirmationStore>();
-builder.Services.AddSingleton<IRequirementAnalysisOutputStore>(new LocalRequirementAnalysisOutputStore(
-    Path.Combine(FindRepositoryRoot(), "artifacts", "requirement-analysis")));
+builder.Services.AddSingleton<WorkItemFetchOperationStore>();
+builder.Services.AddSingleton<WorkflowDeviceCodePromptStore>();
+builder.Services.AddSingleton(_ => new LocalRequirementAnalysisOutputStore(
+    Path.Combine(FindRepositoryRoot(), "artifacts", "sessions")));
+builder.Services.AddSingleton<IRequirementAnalysisOutputStore>(services => services.GetRequiredService<LocalRequirementAnalysisOutputStore>());
+builder.Services.AddSingleton<IWorkflowSessionArtifactStore>(services => services.GetRequiredService<LocalRequirementAnalysisOutputStore>());
 builder.Services.AddSingleton<IEngineeringWorkflowContextProvider>(_ =>
     new LocalRepositoryContextProvider(builder.Configuration["WORKSPACE_ROOT"] ?? FindRepositoryRoot()));
 builder.Services.AddSingleton<IEngineeringWorkflowTestRunner, LocalEngineeringWorkflowTestRunner>();
@@ -38,23 +42,18 @@ app.MapStaticAssets();
 app.UseStaticFiles();
 app.UseAntiforgery();
 
-app.MapPost("/api/work-items/{workItemId}/fetch", async (
-    string workItemId, IWorkItemProvider provider, WorkItemFetchConfirmationStore confirmations,
-    CancellationToken cancellationToken) =>
+app.MapPost("/api/work-items/{workItemId}/fetch", (
+    string workItemId, IWorkItemProvider provider, WorkItemFetchOperationStore operations) =>
 {
-    try
-    {
-        var item = await provider.GetByIdAsync(workItemId, cancellationToken);
-        return item is null
-            ? Results.NotFound(new { error = $"Azure DevOps work item {workItemId} was not found." })
-            : Results.Ok(new { fetchToken = confirmations.Add(item), workItem = item });
-    }
-    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or HttpRequestException)
-    {
-        return Results.Problem(ex.Message, statusCode: ex is HttpRequestException ? 502 : 400,
-            title: "Azure DevOps work item fetch failed");
-    }
+    if (string.IsNullOrWhiteSpace(workItemId) || workItemId.Length > 100)
+        return Results.BadRequest(new { error = "Enter a valid Azure DevOps work item ID." });
+    var operationId = operations.Start(workItemId, provider);
+    return Results.Accepted($"/api/work-items/fetch-operations/{operationId}", new FetchOperationStarted(operationId));
 });
+
+app.MapGet("/api/work-items/fetch-operations/{operationId:guid}",
+    (Guid operationId, WorkItemFetchOperationStore operations) =>
+        operations.Get(operationId) is { } operation ? Results.Ok(operation) : Results.NotFound());
 
 // Standalone evaluation endpoint: invokes only the Requirement Analysis agent and never
 // fetches an ADO item or advances the engineering workflow.
@@ -99,7 +98,7 @@ app.MapPost("/api/workflows", async (
 });
 
 app.MapPost("/api/workflows/start", (StartWorkflowRequest request, WorkItemFetchConfirmationStore confirmations,
-    EngineeringWorkflowService workflow) =>
+    WorkflowDeviceCodePromptStore deviceCodePrompts, EngineeringWorkflowService workflow) =>
 {
     if (!confirmations.TryConsume(request.FetchToken, request.WorkItemId, out var reviewedWorkItem)
         || reviewedWorkItem is null)
@@ -108,18 +107,42 @@ app.MapPost("/api/workflows/start", (StartWorkflowRequest request, WorkItemFetch
     var workflowId = Guid.NewGuid();
     _ = Task.Run(async () =>
     {
+        using var operation = AzureCredentialFactory.BeginDeviceCodeOperation(workflowId);
         try { await workflow.StartAsync(reviewedWorkItem, workflowId, CancellationToken.None); }
         catch { /* The workflow state is marked Failed and is surfaced by the polling endpoint. */ }
+        finally { deviceCodePrompts.Clear(workflowId); }
     });
     return Results.Accepted($"/api/workflows/{workflowId}", new { workflowId });
 });
 
-app.MapGet("/api/workflows/{workflowId:guid}", (Guid workflowId, EngineeringWorkflowService workflow) =>
+app.MapPost("/api/workflows/{workflowId:guid}/impact-analysis", (
+    Guid workflowId, WorkflowDeviceCodePromptStore deviceCodePrompts, EngineeringWorkflowService workflow) =>
+{
+    try
+    {
+        if (workflow.GetWorkflow(workflowId).CurrentState != EngineeringWorkflowState.AwaitingRequirementReview)
+            return Results.BadRequest(new { error = "Impact Analysis can start after Requirement Analysis is complete and awaiting review." });
+    }
+    catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
+
+    _ = Task.Run(async () =>
+    {
+        using var operation = AzureCredentialFactory.BeginDeviceCodeOperation(workflowId);
+        try { await workflow.StartImpactAnalysisAsync(workflowId, CancellationToken.None); }
+        catch { /* Failure state and details are exposed through workflow polling. */ }
+        finally { deviceCodePrompts.Clear(workflowId); }
+    });
+    return Results.Accepted($"/api/workflows/{workflowId}", new { workflowId });
+});
+
+app.MapGet("/api/workflows/{workflowId:guid}", (Guid workflowId, EngineeringWorkflowService workflow,
+    WorkflowDeviceCodePromptStore deviceCodePrompts, IWorkflowSessionArtifactStore artifactStore) =>
 {
     try
     {
         var instance = workflow.GetWorkflow(workflowId);
         var result = workflow.GetRequirementResult(workflowId);
+        var impact = workflow.GetImpactResult(workflowId);
         return Results.Ok(new
         {
             instance.InstanceId,
@@ -128,8 +151,13 @@ app.MapGet("/api/workflows/{workflowId:guid}", (Guid workflowId, EngineeringWork
             TransitionHistory = instance.TransitionHistory,
             WorkItem = result?.WorkItem,
             Requirement = result?.Requirement,
-            OutputPath = result?.OutputPath,
-            ActivityLog = workflow.GetActivityLog(workflowId)
+            RequirementOutputPath = result?.OutputPath,
+            Impact = impact?.Impact,
+            RequirementHandoffPath = impact?.HandoffPath,
+            ImpactOutputPath = impact?.OutputPath,
+            AgentLoopPath = artifactStore.GetAgentLoopPath(workflowId),
+            ActivityLog = workflow.GetActivityLog(workflowId),
+            DeviceCodePrompt = deviceCodePrompts.Get(workflowId)
         });
     }
     catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
