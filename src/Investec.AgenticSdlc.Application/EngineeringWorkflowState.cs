@@ -6,6 +6,7 @@ public enum EngineeringWorkflowState
     RequirementAnalysed,
     AwaitingRequirementReview,
     ImpactAnalysisInProgress,
+    ImpactAnalysisFailed,
     ImpactAnalysed,
     AwaitingSpecificationApproval,
     ApprovedForImplementation,

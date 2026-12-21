@@ -39,7 +39,7 @@
     </section>
 
     <div class="agent-panel agent-status-panel">
-            <div class="section-heading"><div><div class="eyebrow">ORCHESTRATOR</div><h2>Agent status</h2></div><span class="sequence-label">2 AGENTS</span></div>
+            <div class="section-heading"><div><div class="eyebrow">ORCHESTRATOR</div><h2>Agent status</h2></div><span class="sequence-label">6 AGENTS</span></div>
             <div class="agent-row">
                 <div class="agent-number">01</div>
                 <div class="agent-icon">◎</div>
@@ -52,7 +52,27 @@
                 <div class="agent-copy"><strong>Impact Analysis</strong><span>Uses the saved requirement handoff and redacted repository context</span></div>
                 <span class="status @ImpactAgentStatus.Css"><i></i>@ImpactAgentStatus.Label</span>
             </div>
-            <div class="agent-note">Impact Analysis starts only after Requirement Analysis completes and you select its handoff button.</div>
+            <div class="agent-row">
+                <div class="agent-number">03</div><div class="agent-icon">⌘</div>
+                <div class="agent-copy"><strong>Developer</strong><span>Produces a bounded sample implementation proposal</span></div>
+                <span class="status @DeveloperAgentStatus.Css"><i></i>@DeveloperAgentStatus.Label</span>
+            </div>
+            <div class="agent-row">
+                <div class="agent-number">04</div><div class="agent-icon">✓</div>
+                <div class="agent-copy"><strong>Code Review</strong><span>Checks the sample proposal and related code</span></div>
+                <span class="status @CodeReviewAgentStatus.Css"><i></i>@CodeReviewAgentStatus.Label</span>
+            </div>
+            <div class="agent-row">
+                <div class="agent-number">05</div><div class="agent-icon">⌕</div>
+                <div class="agent-copy"><strong>Adversarial Review</strong><span>Examines failure, race, and edge scenarios</span></div>
+                <span class="status @AdversarialAgentStatus.Css"><i></i>@AdversarialAgentStatus.Label</span>
+            </div>
+            <div class="agent-row">
+                <div class="agent-number">06</div><div class="agent-icon">◇</div>
+                <div class="agent-copy"><strong>Security Review</strong><span>Checks security and privacy concerns</span></div>
+                <span class="status @SecurityAgentStatus.Css"><i></i>@SecurityAgentStatus.Label</span>
+            </div>
+            <div class="agent-note">The first two agents remain unchanged. After their human review, the sample continuation shows how agents 3–6 exchange artifacts and review each other’s work.</div>
     </div>
 
     <div class="workflow-layout">
@@ -159,13 +179,23 @@
                     }
                 </div>
             }
-            @if (Workflow.Impact is null && Workflow.State == EngineeringWorkflowState.AwaitingRequirementReview)
+            @if (Workflow.Impact is null && (Workflow.State is EngineeringWorkflowState.AwaitingRequirementReview or EngineeringWorkflowState.ImpactAnalysisFailed))
             {
                 <div class="confirmation-bar">
-                    <div><strong>Review the Requirement Analysis output above, then continue.</strong><span>Check the summary, scope, acceptance criteria, assumptions, unknowns, and questions in the right-hand output column. Start Impact Analysis when you are satisfied.</span></div>
+                    <div><strong>@(Workflow.State == EngineeringWorkflowState.ImpactAnalysisFailed ? "Impact Analysis needs another attempt." : "Review the Requirement Analysis output above, then continue.")</strong><span>Check the summary, scope, acceptance criteria, assumptions, unknowns, and questions in the right-hand output column. @(Workflow.State == EngineeringWorkflowState.ImpactAnalysisFailed ? "The saved requirement and handoff are preserved; retry Impact Analysis when ready." : "Start Impact Analysis when you are satisfied.")</span></div>
                     <button class="run-button" @onclick="StartImpactAnalysisAsync" disabled="@(IsBusy)">
                         @if (IsImpactRunning) { <span class="spinner"></span><span>Analyzing impact</span> }
-                        else { <span>Start Impact Analysis</span><span class="arrow">→</span> }
+                        else { <span>@(Workflow.State == EngineeringWorkflowState.ImpactAnalysisFailed ? "Retry Impact Analysis" : "Start Impact Analysis")</span><span class="arrow">→</span> }
+                    </button>
+                </div>
+            }
+            @if (Workflow.State == EngineeringWorkflowState.AwaitingSpecificationApproval)
+            {
+                <div class="confirmation-bar">
+                    <div><strong>Review the Requirement and Impact outputs above.</strong><span>Approve this specification to pass a bounded sample request to Developer, then run the three review agents and configured checks.</span></div>
+                    <button class="run-button" @onclick="ApproveSpecificationAndStartRemainingAgentsAsync" disabled="@(IsBusy)">
+                        @if (IsContinuing) { <span class="spinner"></span><span>Running agents</span> }
+                        else { <span>Approve and start agents 3–6</span><span class="arrow">→</span> }
                     </button>
                 </div>
             }
@@ -254,6 +284,61 @@
             </div>
         </section>
     }
+
+    @if (Workflow?.Continuation is { } continuation)
+    {
+        <section class="result-panel continuation-panel">
+            <div class="result-heading"><div><div class="eyebrow">AGENT 03 · DEVELOPER</div><h2>Sample implementation proposal</h2></div><span class="status complete"><i></i>Proposal ready</span></div>
+            <p class="result-message">The Developer Agent proposes a small supported-channel check and unit test updates. The app records its proposal as an artifact and does not silently apply it to the repository.</p>
+            <pre class="agent-output-json">@FormatJson(continuation.ImplementationProposal)</pre>
+            @if (Workflow.AgentArtifactPaths.TryGetValue("Developer output", out var developerOutputPath)) { <div class="output-location"><strong>Saved output</strong><code>@developerOutputPath</code></div> }
+        </section>
+
+        <section class="result-panel continuation-panel">
+            <div class="result-heading"><div><div class="eyebrow">AGENT 04 · CODE REVIEW</div><h2>Quality review</h2></div><span class="status complete"><i></i>Complete</span></div>
+            <pre class="agent-output-json">@FormatJson(continuation.ConventionalCodeReview)</pre>
+            @if (Workflow.AgentArtifactPaths.TryGetValue("Code Review output", out var codeReviewOutputPath)) { <div class="output-location"><strong>Saved output</strong><code>@codeReviewOutputPath</code></div> }
+        </section>
+
+        <section class="result-panel continuation-panel">
+            <div class="result-heading"><div><div class="eyebrow">AGENT 05 · ADVERSARIAL REVIEW</div><h2>Failure and race review</h2></div><span class="status complete"><i></i>Complete</span></div>
+            <pre class="agent-output-json">@FormatJson(continuation.AdversarialScenarioReview)</pre>
+            @if (Workflow.AgentArtifactPaths.TryGetValue("Adversarial Review output", out var adversarialOutputPath)) { <div class="output-location"><strong>Saved output</strong><code>@adversarialOutputPath</code></div> }
+        </section>
+
+        <section class="result-panel continuation-panel">
+            <div class="result-heading"><div><div class="eyebrow">CONFIGURED CHECKS</div><h2>Build and unit test run</h2></div><span class="status complete"><i></i>Completed</span></div>
+            <p class="result-message">The configured commands run against the current workspace. The proposed patch is preserved for review and is not represented as applied code.</p>
+            <pre class="agent-output-json">@FormatJson(continuation.TestRun)</pre>
+            @if (Workflow.AgentArtifactPaths.TryGetValue("Build and test output", out var testOutputPath)) { <div class="output-location"><strong>Saved output</strong><code>@testOutputPath</code></div> }
+        </section>
+
+        <section class="result-panel continuation-panel">
+            <div class="result-heading"><div><div class="eyebrow">AGENT 06 · SECURITY REVIEW</div><h2>Security and privacy review</h2></div><span class="status complete"><i></i>Complete</span></div>
+            <pre class="agent-output-json">@FormatJson(continuation.SecureDevelopmentReview)</pre>
+            @if (Workflow.AgentArtifactPaths.TryGetValue("Security Review output", out var securityOutputPath)) { <div class="output-location"><strong>Saved output</strong><code>@securityOutputPath</code></div> }
+        </section>
+
+        @if (Workflow.State == EngineeringWorkflowState.AwaitingDeliveryApproval)
+        {
+            <section class="confirmation-bar final-approval">
+                <div><strong>All agent outputs are ready for human review.</strong><span>Confirm the demo workflow is complete. This records approval; it does not create a pull request or apply the sample proposal.</span></div>
+                <button class="run-button" @onclick="ApproveDeliveryAsync" disabled="@(IsBusy)">Approve workflow completion <span class="arrow">→</span></button>
+            </section>
+        }
+    }
+
+    @if (Workflow is not null && Workflow.AgentArtifactPaths.Count > 0)
+    {
+        <section class="result-panel session-artifact-panel">
+            <h3>Session artifacts · verify every agent handoff</h3>
+            @foreach (var artifact in Workflow.AgentArtifactPaths.OrderBy(item => item.Key, StringComparer.Ordinal))
+            {
+                <div><b>@artifact.Key</b><code>@artifact.Value</code></div>
+            }
+            <div><b>Agent loop trace</b><code>@Workflow.AgentLoopPath</code></div>
+        </section>
+    }
     </div>
 
     <section class="result-panel activity-panel" aria-live="polite">
@@ -297,7 +382,7 @@
     </section>
     </div>
 
-    <footer><span>INVESTEC · AGENTIC SDLC · DAY 4</span><span>Azure DevOps <b>↔</b> .NET Orchestrator <b>↔</b> Requirement Analysis</span></footer>
+    <footer><span>INVESTEC · AGENTIC SDLC · DAY 4</span><span>Azure DevOps <b>↔</b> .NET Orchestrator <b>↔</b> Six sequential agents</span></footer>
 </main>
 
 @code {
@@ -305,7 +390,8 @@
     private bool IsFetching { get; set; }
     private bool IsRunning { get; set; }
     private bool IsImpactRunning { get; set; }
-    private bool IsBusy => IsFetching || IsRunning || IsImpactRunning;
+    private bool IsContinuing { get; set; }
+    private bool IsBusy => IsFetching || IsRunning || IsImpactRunning || IsContinuing;
     private string? ErrorMessage { get; set; }
     private string? CurrentOperation { get; set; }
     private string ElapsedLabel { get; set; } = "00:00";
@@ -329,8 +415,23 @@
     private AgentStatusView ImpactAgentStatus => IsImpactRunning
         ? new("Running", "active")
         : Workflow?.Impact is not null ? new("Complete", "complete")
-        : Workflow?.State == EngineeringWorkflowState.Failed && Workflow.CompletedAgentCount > 0
+        : Workflow is { CompletedAgentCount: > 0, State: EngineeringWorkflowState.ImpactAnalysisFailed or EngineeringWorkflowState.Failed }
             ? new("Failed", "failed") : new("Waiting", "waiting");
+
+    private AgentStatusView DeveloperAgentStatus => GetContinuationAgentStatus("Developer", "Developer output");
+    private AgentStatusView CodeReviewAgentStatus => GetContinuationAgentStatus("Code Review", "Code Review output");
+    private AgentStatusView AdversarialAgentStatus => GetContinuationAgentStatus("Adversarial Review", "Adversarial Review output");
+    private AgentStatusView SecurityAgentStatus => GetContinuationAgentStatus("Security Review", "Security Review output");
+
+    private AgentStatusView GetContinuationAgentStatus(string agentName, string outputKey)
+    {
+        if (Workflow?.AgentArtifactPaths.ContainsKey(outputKey) == true) return new("Complete", "complete");
+        var activeAgent = ActivityLog.LastOrDefault(item => item.Stage is "Developer" or "Code Review" or "Adversarial Review" or "Security Review")?.Stage;
+        if (IsContinuing && string.Equals(activeAgent, agentName, StringComparison.Ordinal)) return new("Running", "active");
+        if (Workflow?.State == EngineeringWorkflowState.Failed
+            && string.Equals(activeAgent, agentName, StringComparison.Ordinal)) return new("Failed", "failed");
+        return new("Waiting", "waiting");
+    }
 
     private async Task FetchWorkItemAsync()
     {
@@ -485,7 +586,8 @@
 
     private async Task StartImpactAnalysisAsync()
     {
-        if (Workflow is null || Workflow.State != EngineeringWorkflowState.AwaitingRequirementReview) return;
+        if (Workflow is null || Workflow.State is not (EngineeringWorkflowState.AwaitingRequirementReview
+            or EngineeringWorkflowState.ImpactAnalysisFailed)) return;
         ErrorMessage = null;
         IsImpactRunning = true;
         CurrentOperation = "Writing the Requirement Analysis handoff and starting Impact Analysis…";
@@ -524,6 +626,88 @@
         }
     }
 
+    private async Task ApproveSpecificationAndStartRemainingAgentsAsync()
+    {
+        if (Workflow is null || Workflow.State != EngineeringWorkflowState.AwaitingSpecificationApproval) return;
+        ErrorMessage = null;
+        IsContinuing = true;
+        CurrentOperation = "Recording your specification approval, then starting Developer and the review agents…";
+        StartElapsedClock();
+        AddLocalLog("Human approval", "You approved the Requirement and Impact results. Starting the remaining agent sequence.");
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            using var client = CreateClient();
+            using var approval = await client.PostAsJsonAsync($"api/workflows/{Workflow.WorkflowId}/specification-approval", new
+            {
+                actorId = "demo-human",
+                reason = "Human reviewed and approved the Requirement Analysis and Impact Analysis outputs."
+            });
+            if (!approval.IsSuccessStatusCode)
+            {
+                ErrorMessage = await ReadError(approval);
+                AddLocalLog("Human approval", $"Specification approval failed: {ErrorMessage}");
+                return;
+            }
+
+            using var response = await client.PostAsync($"api/workflows/{Workflow.WorkflowId}/continue/start", content: null);
+            if (!response.IsSuccessStatusCode)
+            {
+                ErrorMessage = await ReadError(response);
+                AddLocalLog("Orchestrator", $"Could not start the remaining agents: {ErrorMessage}");
+                return;
+            }
+
+            _pollCancellation?.Cancel();
+            _pollCancellation?.Dispose();
+            _pollCancellation = new CancellationTokenSource();
+            await PollWorkflowAsync(client, Workflow.WorkflowId, _pollCancellation.Token);
+        }
+        catch (OperationCanceledException) when (_pollCancellation?.IsCancellationRequested == true) { }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+            AddLocalLog("Orchestrator", $"Remaining agent sequence failed: {ex.Message}");
+        }
+        finally
+        {
+            IsContinuing = false;
+            StopElapsedClock();
+            CurrentOperation = null;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task ApproveDeliveryAsync()
+    {
+        if (Workflow is null || Workflow.State != EngineeringWorkflowState.AwaitingDeliveryApproval) return;
+        ErrorMessage = null;
+        AddLocalLog("Human approval", "You approved completion of the demo workflow.");
+        try
+        {
+            using var client = CreateClient();
+            using var response = await client.PostAsJsonAsync($"api/workflows/{Workflow.WorkflowId}/delivery-approval", new
+            {
+                actorId = "demo-human",
+                reason = "Human reviewed the Developer proposal, configured checks, and all three review reports."
+            });
+            if (!response.IsSuccessStatusCode)
+            {
+                ErrorMessage = await ReadError(response);
+                AddLocalLog("Human approval", $"Delivery approval failed: {ErrorMessage}");
+                return;
+            }
+
+            await PollWorkflowAsync(client, Workflow.WorkflowId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = ex.Message;
+            AddLocalLog("Human approval", $"Delivery approval failed: {ex.Message}");
+        }
+    }
+
     private async Task PollWorkflowAsync(HttpClient client, Guid workflowId, CancellationToken cancellationToken,
         bool waitForImpactToStart = false)
     {
@@ -552,7 +736,7 @@
                     DeviceCodePrompt: prompt));
             }
             var awaitingImpactStart = waitForImpactToStart
-                && Workflow.State == EngineeringWorkflowState.AwaitingRequirementReview;
+                && (Workflow.State is EngineeringWorkflowState.AwaitingRequirementReview or EngineeringWorkflowState.ImpactAnalysisFailed);
             CurrentOperation = Workflow.IsTerminal && !awaitingImpactStart ? null
                 : awaitingImpactStart
                     ? "Impact Analysis was requested. Waiting for the orchestrator to start the agent…"
@@ -616,6 +800,12 @@
         return duration.TotalHours >= 1 ? duration.ToString(@"hh\:mm\:ss") : duration.ToString(@"mm\:ss");
     }
 
+    private static string FormatJson(System.Text.Json.JsonElement? element)
+        => element is null || element.Value.ValueKind is System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined
+            ? "No output was returned."
+            : System.Text.Json.JsonSerializer.Serialize(element.Value,
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+
     private static async Task<string> ReadError(HttpResponseMessage response)
     {
         var body = await response.Content.ReadAsStringAsync();
@@ -658,29 +848,42 @@
         IReadOnlyList<WorkflowTransition> TransitionHistory, FetchedWorkItemDto? WorkItem,
         Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement, string? RequirementOutputPath,
         Investec.AgenticSdlc.Agents.ImpactAnalysisResult? Impact, string? RequirementHandoffPath,
-        string? ImpactOutputPath, string? AgentLoopPath, IReadOnlyList<WorkflowActivityEvent> ActivityLog,
+        string? ImpactOutputPath, ContinuationView? Continuation, IReadOnlyDictionary<string, string> AgentArtifactPaths,
+        string? AgentLoopPath, IReadOnlyList<WorkflowActivityEvent> ActivityLog,
         AzureDeviceCodePromptDto? DeviceCodePrompt);
+    private sealed record ContinuationView(System.Text.Json.JsonElement? ImplementationProposal,
+        System.Text.Json.JsonElement? TestRun, System.Text.Json.JsonElement? ConventionalCodeReview,
+        System.Text.Json.JsonElement? AdversarialScenarioReview, System.Text.Json.JsonElement? SecureDevelopmentReview);
     private sealed record WorkflowTransition(DateTimeOffset Timestamp, EngineeringWorkflowState NewState, string Reason);
     private sealed record WorkflowView(Guid WorkflowId, string WorkItemId, EngineeringWorkflowState State,
         int CompletedAgentCount, IReadOnlyList<WorkflowTransition> Transitions, FetchedWorkItemDto? WorkItem,
         Investec.AgenticSdlc.Agents.RequirementAnalysisResult? Requirement, string? RequirementOutputPath,
         Investec.AgenticSdlc.Agents.ImpactAnalysisResult? Impact, string? RequirementHandoffPath,
-        string? ImpactOutputPath, string? AgentLoopPath)
+        string? ImpactOutputPath, ContinuationView? Continuation, IReadOnlyDictionary<string, string> AgentArtifactPaths,
+        string? AgentLoopPath)
     {
         public string StateLabel => State switch
         {
             EngineeringWorkflowState.AwaitingRequirementReview => "Requirement analysis complete",
+            EngineeringWorkflowState.ImpactAnalysisFailed => "Impact Analysis needs attention",
             EngineeringWorkflowState.AwaitingSpecificationApproval => "Impact analysis complete",
+            EngineeringWorkflowState.ApprovedForImplementation => "Specification approved",
+            EngineeringWorkflowState.AwaitingDeliveryApproval => "Agent reviews complete",
+            EngineeringWorkflowState.ReadyForPullRequest => "Workflow approved",
             EngineeringWorkflowState.Failed => "Workflow needs attention",
             _ => State.ToString()
         };
         public bool IsTerminal => State is EngineeringWorkflowState.AwaitingRequirementReview
+            or EngineeringWorkflowState.ImpactAnalysisFailed
             or EngineeringWorkflowState.AwaitingSpecificationApproval or EngineeringWorkflowState.AwaitingDeliveryApproval
             or EngineeringWorkflowState.ReadyForPullRequest or EngineeringWorkflowState.Rejected or EngineeringWorkflowState.Failed;
         public string Message => State switch
         {
             EngineeringWorkflowState.AwaitingRequirementReview => "The validated result is ready. Review the analysis and the saved output file below.",
+            EngineeringWorkflowState.ImpactAnalysisFailed => Transitions.LastOrDefault()?.Reason ?? "Impact Analysis failed. Review the activity log; you can retry using the saved handoff.",
             EngineeringWorkflowState.AwaitingSpecificationApproval => "Both agent outputs are ready. Review the Requirement-to-Impact handoff and session files below.",
+            EngineeringWorkflowState.AwaitingDeliveryApproval => "Developer, configured checks, and all three review-agent outputs are ready for your final approval.",
+            EngineeringWorkflowState.ReadyForPullRequest => "Human approval is recorded. The sample proposal remains an artifact; no pull request was created.",
             EngineeringWorkflowState.Failed => Transitions.LastOrDefault()?.Reason ?? "The workflow failed. Review the activity log for details.",
             _ => "The Requirement Analysis agent is working. Progress appears in the activity log."
         };
@@ -688,15 +891,20 @@
         {
             var completed = status.CurrentState switch
             {
-                EngineeringWorkflowState.RequirementAnalysed or EngineeringWorkflowState.AwaitingRequirementReview => 1,
+                EngineeringWorkflowState.RequirementAnalysed or EngineeringWorkflowState.AwaitingRequirementReview or EngineeringWorkflowState.ImpactAnalysisInProgress => 1,
                 EngineeringWorkflowState.ImpactAnalysed or EngineeringWorkflowState.AwaitingSpecificationApproval => 2,
+                EngineeringWorkflowState.ImpactAnalysisFailed => 1,
+                EngineeringWorkflowState.ApprovedForImplementation or EngineeringWorkflowState.ImplementationProposed or EngineeringWorkflowState.BuildAndTestsCompleted => 3,
+                EngineeringWorkflowState.ReviewCompleted or EngineeringWorkflowState.AwaitingDeliveryApproval or EngineeringWorkflowState.ReadyForPullRequest => 6,
                 EngineeringWorkflowState.Failed => status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.ImpactAnalysed)
-                    ? 2 : status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.RequirementAnalysed) ? 1 : 0,
+                    ? status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.ImplementationProposed) ? 3 : 2
+                    : status.TransitionHistory.Any(t => t.NewState == EngineeringWorkflowState.RequirementAnalysed) ? 1 : 0,
                 _ => 0
             };
             return new WorkflowView(status.InstanceId, status.WorkItemId, status.CurrentState, completed,
                 status.TransitionHistory, status.WorkItem, status.Requirement, status.RequirementOutputPath,
-                status.Impact, status.RequirementHandoffPath, status.ImpactOutputPath, status.AgentLoopPath);
+                status.Impact, status.RequirementHandoffPath, status.ImpactOutputPath, status.Continuation,
+                status.AgentArtifactPaths, status.AgentLoopPath);
         }
     }
 }

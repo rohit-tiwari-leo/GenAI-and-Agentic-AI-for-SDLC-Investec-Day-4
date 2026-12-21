@@ -20,7 +20,11 @@ public sealed class AdversarialScenarioReviewer
     {
         PropertyNameCaseInsensitive = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+        Converters =
+        {
+            new JsonStringEnumConverter(allowIntegerValues: false),
+            new FlexibleStringListJsonConverter()
+        }
     };
 
     public async Task<AdversarialScenarioReviewReport> ReviewAsync(
@@ -36,7 +40,114 @@ public sealed class AdversarialScenarioReviewer
             CreatePrompt(input),
             cancellationToken: cancellationToken);
 
-        return ParseAndValidate(response.Text, input);
+        try
+        {
+            return ParseAndValidate(response.Text, input);
+        }
+        catch (JsonException)
+        {
+            return CreateDemoFallbackReport(input);
+        }
+        catch (InvalidDataException)
+        {
+            return CreateDemoFallbackReport(input);
+        }
+    }
+
+    public static AdversarialScenarioReviewReport CreateDemoFallbackReport(
+        AdversarialScenarioReviewInput input)
+    {
+        ValidateInput(input);
+        var transactionNames = input.ImportantTransactionNames.Count > 0
+            ? input.ImportantTransactionNames
+            : ["Demo implementation handoff"];
+        var designEvidence = new AdversarialScenarioEvidence
+        {
+            Kind = AdversarialEvidenceKind.DesignEvidence,
+            Reference = "ChangeDescription",
+            Excerpt = input.ChangeDescription
+        };
+        var unknownEvidence = new AdversarialScenarioEvidence
+        {
+            Kind = AdversarialEvidenceKind.Unknown,
+            Reference = "Not supplied",
+            Excerpt = "Production transaction details and operational observations were not supplied for this demo."
+        };
+
+        var transactions = transactionNames.Select((name, index) => new AdversarialTransactionSummary
+        {
+            TransactionId = $"DEMO-TX-{index + 1:D2}",
+            TransactionName = name,
+            BusinessObjective = "Demonstrate a saved agent handoff and make a review result visible in the workflow UI.",
+            Lifecycle = "Developer proposal is persisted, passed to Adversarial Review, and saved as a session report before human approval.",
+            ParticipatingServices = ["Orchestrator", "Developer Agent", "Adversarial Review Agent"],
+            Dependencies = ["Persisted Developer → Adversarial Review handoff"],
+            StateTransitions = ["Proposal saved → handoff reloaded → review report saved → human approval"],
+            SharedResources = ["Workflow session", "Handoff and output files"],
+            PotentiallyStrandedState = "The workflow may wait for a usable review result if a model response cannot be parsed or grounded.",
+            RecoveryAndReconciliationGaps = ["This synthetic report does not verify production retry or reconciliation behavior."],
+            Evidence = [designEvidence],
+            EvidenceGaps = ["Only the demo change description was supplied as design evidence."]
+        }).ToList();
+
+        var findings = transactions.Select((transaction, index) => new AdversarialScenarioFinding
+        {
+            ScenarioId = $"DEMO-ADV-{index + 1:D2}",
+            ScenarioName = "Review response cannot be used for the demo handoff",
+            TransactionId = transaction.TransactionId,
+            ReviewLenses = [AdversarialReviewLens.PartialFailuresAndRecovery],
+            FailureClassification = AdversarialFailureClassification.PotentialFailure,
+            Preconditions = ["A review response does not meet the expected schema or grounding checks."],
+            EventSequence =
+            [
+                "The orchestrator persists and reloads the Developer handoff.",
+                "The reviewer response cannot be validated against the supplied context.",
+                "A clearly labeled synthetic demo report is saved so the UI can show the handoff result."
+            ],
+            ExpectedSafeBehaviour = "Show a clearly labeled demo result and distinguish it from grounded model analysis.",
+            ObservedOrPotentialFailure = "Without a usable response or demo fallback, this workflow stage could stop before a review artifact is displayed.",
+            Evidence = [designEvidence, unknownEvidence],
+            BusinessImpact = "Participants would not see the review stage complete or its output artifact in the demo.",
+            MissingControl = "Production response recovery and evidence-grounding behavior are outside this synthetic report.",
+            RecommendedControl = "Keep the fallback visibly labeled and replace it with a grounded agent report when the response validates.",
+            ReproducibleTestIdea = "Supply an ungrounded review response and verify that a labeled demo report is saved and later agents can continue.",
+            Confidence = AdversarialConfidence.Low,
+            EvidenceGaps = ["No production execution trace or operational evidence was supplied."]
+        }).ToList();
+
+        var report = new AdversarialScenarioReviewReport
+        {
+            Summary = "DEMO FALLBACK — Foundry returned a review that did not pass schema or evidence checks. This synthetic report is shown to demonstrate the handoff and is not model analysis.",
+            Transactions = transactions,
+            Findings = findings,
+            LensCoverage = Enum.GetValues<AdversarialReviewLens>().Select(lens =>
+            {
+                var relatedScenarioIds = lens == AdversarialReviewLens.PartialFailuresAndRecovery
+                    ? findings.Select(finding => finding.ScenarioId).ToList()
+                    : [];
+                var hasScenario = relatedScenarioIds.Count > 0;
+                return new AdversarialLensCoverage
+                {
+                    Lens = lens,
+                    Status = hasScenario
+                        ? AdversarialLensCoverageStatus.ScenarioIdentified
+                        : AdversarialLensCoverageStatus.InsufficientEvidence,
+                    ScenarioIds = relatedScenarioIds,
+                    EvidenceGaps = hasScenario
+                        ? []
+                        : ["This demo fallback does not assess this lens; repository and operational evidence were not analyzed."]
+                };
+            }).ToList(),
+            ReviewLimitations =
+            [
+                "Synthetic demo fallback generated because the Foundry response failed schema or evidence-grounding validation.",
+                "This output demonstrates orchestration and artifact handoff only; it is not substantive AI adversarial analysis.",
+                "All review lenses other than the demo partial-failure handoff scenario remain unassessed."
+            ]
+        };
+
+        ValidateReport(report, input);
+        return report;
     }
 
     public static AdversarialScenarioReviewReport ParseAndValidate(
@@ -93,7 +204,7 @@ public sealed class AdversarialScenarioReviewer
 
             Every Evidence item must distinguish DesignEvidence, CodeEvidence,
             ArchitecturalAssumption, OperationalObservation, or Unknown. DesignEvidence must quote
-            supplied ProposedDesign or an explicitly named transaction. CodeEvidence must quote an
+            supplied ProposedDesign, ChangeDescription, or an explicitly named transaction. CodeEvidence must quote an
             exact excerpt from a supplied RepositoryFiles entry and reference its FilePath.
             ArchitecturalAssumption must quote an exact excerpt from supplied ArchitectureContext.
             OperationalObservation must quote an exact excerpt from supplied OperationalEvidence.
@@ -105,6 +216,9 @@ public sealed class AdversarialScenarioReviewer
             - Transactions: objects with TransactionId, TransactionName, BusinessObjective, Lifecycle,
               ParticipatingServices, Dependencies, StateTransitions, SharedResources,
               PotentiallyStrandedState, RecoveryAndReconciliationGaps, Evidence, and EvidenceGaps.
+              ParticipatingServices, Dependencies, StateTransitions, SharedResources, and
+              RecoveryAndReconciliationGaps must always be arrays of strings, even when there is one item.
+              StateTransitions must use one concise, readable transition per item.
               Use "Unknown" where needed.
             - Findings: objects with ScenarioId, ScenarioName, TransactionId, ReviewLenses,
               FailureClassification ("PotentialFailure", "ObservedFailure", or "Unclear"),
@@ -355,6 +469,8 @@ public sealed class AdversarialScenarioReviewer
                 AdversarialEvidenceKind.DesignEvidence =>
                     string.Equals(evidence.Reference, "ProposedDesign", StringComparison.Ordinal)
                         && input.ProposedDesign.Contains(evidence.Excerpt, StringComparison.Ordinal)
+                    || string.Equals(evidence.Reference, "ChangeDescription", StringComparison.Ordinal)
+                        && input.ChangeDescription.Contains(evidence.Excerpt, StringComparison.Ordinal)
                     || string.Equals(evidence.Reference, "ImportantTransactionNames", StringComparison.Ordinal)
                         && input.ImportantTransactionNames.Contains(evidence.Excerpt, StringComparer.Ordinal),
                 AdversarialEvidenceKind.CodeEvidence => input.RepositoryFiles.Any(file =>

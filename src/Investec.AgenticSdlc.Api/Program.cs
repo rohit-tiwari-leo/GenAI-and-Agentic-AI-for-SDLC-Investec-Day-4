@@ -120,7 +120,8 @@ app.MapPost("/api/workflows/{workflowId:guid}/impact-analysis", (
 {
     try
     {
-        if (workflow.GetWorkflow(workflowId).CurrentState != EngineeringWorkflowState.AwaitingRequirementReview)
+        if (workflow.GetWorkflow(workflowId).CurrentState is not (EngineeringWorkflowState.AwaitingRequirementReview
+            or EngineeringWorkflowState.ImpactAnalysisFailed))
             return Results.BadRequest(new { error = "Impact Analysis can start after Requirement Analysis is complete and awaiting review." });
     }
     catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
@@ -143,6 +144,7 @@ app.MapGet("/api/workflows/{workflowId:guid}", (Guid workflowId, EngineeringWork
         var instance = workflow.GetWorkflow(workflowId);
         var result = workflow.GetRequirementResult(workflowId);
         var impact = workflow.GetImpactResult(workflowId);
+        var continuation = workflow.GetContinuationResult(workflowId);
         return Results.Ok(new
         {
             instance.InstanceId,
@@ -155,6 +157,15 @@ app.MapGet("/api/workflows/{workflowId:guid}", (Guid workflowId, EngineeringWork
             Impact = impact?.Impact,
             RequirementHandoffPath = impact?.HandoffPath,
             ImpactOutputPath = impact?.OutputPath,
+            Continuation = continuation is null ? null : new
+            {
+                continuation.ImplementationProposal,
+                continuation.TestRun,
+                continuation.Reviews.ConventionalCodeReview,
+                continuation.Reviews.AdversarialScenarioReview,
+                continuation.Reviews.SecureDevelopmentReview
+            },
+            AgentArtifactPaths = workflow.GetArtifactPaths(workflowId),
             AgentLoopPath = artifactStore.GetAgentLoopPath(workflowId),
             ActivityLog = workflow.GetActivityLog(workflowId),
             DeviceCodePrompt = deviceCodePrompts.Get(workflowId)
@@ -182,6 +193,26 @@ app.MapPost("/api/workflows/{workflowId:guid}/continue", async (
     catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or InvalidDataException
                                or HttpRequestException or Azure.RequestFailedException)
     { return Results.Problem(ex.Message, statusCode: 502, title: "Workflow continuation failed"); }
+});
+
+app.MapPost("/api/workflows/{workflowId:guid}/continue/start", (
+    Guid workflowId, WorkflowDeviceCodePromptStore deviceCodePrompts, EngineeringWorkflowService workflow) =>
+{
+    try
+    {
+        if (workflow.GetWorkflow(workflowId).CurrentState != EngineeringWorkflowState.ApprovedForImplementation)
+            return Results.BadRequest(new { error = "Record human specification approval before starting the remaining agents." });
+    }
+    catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
+
+    _ = Task.Run(async () =>
+    {
+        using var operation = AzureCredentialFactory.BeginDeviceCodeOperation(workflowId);
+        try { await workflow.ContinueAfterSpecificationApprovalAsync(workflowId, CancellationToken.None); }
+        catch { /* Failure state and details are surfaced through workflow polling. */ }
+        finally { deviceCodePrompts.Clear(workflowId); }
+    });
+    return Results.Accepted($"/api/workflows/{workflowId}", new { workflowId });
 });
 
 app.MapPost("/api/workflows/{workflowId:guid}/delivery-approval", (

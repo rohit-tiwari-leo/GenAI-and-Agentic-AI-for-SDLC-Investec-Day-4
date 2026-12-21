@@ -25,10 +25,16 @@ public sealed class LocalRepositoryContextProvider(string workspaceRoot) : IEngi
             .Take(80)
             .Select(path => Path.GetRelativePath(_workspaceRoot, path).Replace('\\', '/'))
             .ToList();
+        const string demoTestFile = "tests/Investec.AgenticSdlc.UnitTests/DemoPreferenceChannelTests.cs";
+        if (File.Exists(Path.Combine(_workspaceRoot, demoTestFile.Replace('/', Path.DirectorySeparatorChar))))
+            allSourceFiles.Add(demoTestFile);
         if (allSourceFiles.Count == 0)
             throw new InvalidOperationException("No source files were found under WORKSPACE_ROOT/src.");
 
-        var approvedFiles = allSourceFiles;
+        // The Developer Agent gets a deliberately narrow Day 4 sample scope. The first two
+        // agents still receive the repository context above; participants can later widen this.
+        var demoImplementationFile = "src/Investec.AgenticSdlc.Domain/DemoPreferenceChannel.cs";
+        var approvedFiles = new List<string> { demoImplementationFile, demoTestFile };
         var contextFiles = allSourceFiles
             .OrderByDescending(ContextPathScore)
             .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
@@ -61,7 +67,7 @@ public sealed class LocalRepositoryContextProvider(string workspaceRoot) : IEngi
         return Task.FromResult<EngineeringWorkflowRepositoryContext?>(new EngineeringWorkflowRepositoryContext
         {
             ApprovedWorkspaceRoot = _workspaceRoot,
-            ApprovedTaskScope = "Analyze the selected Azure DevOps work item and propose a bounded change only within the listed src C# files. Do not apply changes or access secrets/build outputs.",
+            ApprovedTaskScope = $"For this Day 4 demo, make a concrete, minimal proposal: add IsSupported(string? channel) to {demoImplementationFile}. It returns true for email, sms, or phone after trimming whitespace and comparing case-insensitively; it returns false for null, blank, and any other value. Keep Normalize unchanged. Update {demoTestFile} with unit tests for supported and unsupported inputs. Change only these two approved files. Do not claim production readiness, apply changes, or access secrets/build outputs.",
             ApprovedFilePaths = approvedFiles,
             ExplicitlyApprovedRestrictedPaths = [],
             SensitiveContextRedacted = true,
@@ -88,6 +94,7 @@ public sealed class LocalRepositoryContextProvider(string workspaceRoot) : IEngi
     {
         var name = Path.GetFileNameWithoutExtension(path);
         var parts = path.Split('/');
+        if (name.StartsWith("DemoPreferenceChannel", StringComparison.OrdinalIgnoreCase)) return 100;
         var score = parts.Any(part => part.Equals("Agents", StringComparison.OrdinalIgnoreCase)) ? 20 : 0;
         score += parts.Any(part => part.Equals("Application", StringComparison.OrdinalIgnoreCase)) ? 16 : 0;
         score += parts.Any(part => part.Equals("Api", StringComparison.OrdinalIgnoreCase)) ? 12 : 0;

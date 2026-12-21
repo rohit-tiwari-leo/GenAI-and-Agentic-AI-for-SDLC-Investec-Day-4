@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Agents.AI;
 
@@ -53,11 +54,145 @@ public sealed class ImpactAnalysisAgent
         ArgumentException.ThrowIfNullOrWhiteSpace(responseJson);
         ValidateInput(validatedRequirement, repositoryFiles, apiContracts: null, dependencyMetadata);
 
-        var result = JsonSerializer.Deserialize<ImpactAnalysisResult>(responseJson, JsonOptions)
+        var response = JsonNode.Parse(responseJson) as JsonObject
+            ?? throw new JsonException("The agent response must be a JSON object.");
+        AddMissingEmptyArrays(response);
+
+        var result = response.Deserialize<ImpactAnalysisResult>(JsonOptions)
             ?? throw new JsonException("The agent response must be a JSON object.");
 
+        result = CanonicalizeEvidenceExcerpts(result, repositoryFiles);
         ValidateResult(result, validatedRequirement, repositoryFiles, dependencyMetadata);
         return result;
+    }
+
+    private static void AddMissingEmptyArrays(JsonObject response)
+    {
+        // Models sometimes omit empty arrays even when instructed to return the full schema.
+        // Default only absent collection fields; explicit nulls and invalid values still fail validation.
+        string[] arrayProperties =
+        [
+            nameof(ImpactAnalysisResult.ConfirmedImpact),
+            nameof(ImpactAnalysisResult.PotentialImpact),
+            nameof(ImpactAnalysisResult.RepositoryEvidence),
+            nameof(ImpactAnalysisResult.APIAndContractImpact),
+            nameof(ImpactAnalysisResult.SecurityImpact),
+            nameof(ImpactAnalysisResult.ConcurrencyAndReliabilityImpact),
+            nameof(ImpactAnalysisResult.TestImpact),
+            nameof(ImpactAnalysisResult.Dependencies),
+            nameof(ImpactAnalysisResult.Assumptions),
+            nameof(ImpactAnalysisResult.Unknowns),
+            nameof(ImpactAnalysisResult.RecommendedImplementationSequence)
+        ];
+
+        foreach (var propertyName in arrayProperties)
+        {
+            if (!response.ContainsKey(propertyName))
+            {
+                response[propertyName] = new JsonArray();
+            }
+        }
+    }
+
+    private static ImpactAnalysisResult CanonicalizeEvidenceExcerpts(
+        ImpactAnalysisResult result,
+        IReadOnlyCollection<RepositoryFileContext> repositoryFiles)
+    {
+        if (result.RepositoryEvidence is null || result.RepositoryEvidence.Count == 0)
+        {
+            return result;
+        }
+
+        var filesByPath = repositoryFiles.ToDictionary(file => file.FilePath, StringComparer.Ordinal);
+        var canonicalEvidence = new List<RepositoryEvidenceItem>(result.RepositoryEvidence.Count);
+        foreach (var evidence in result.RepositoryEvidence)
+        {
+            if (evidence is null
+                || string.IsNullOrWhiteSpace(evidence.FilePath)
+                || string.IsNullOrWhiteSpace(evidence.Excerpt)
+                || !filesByPath.TryGetValue(evidence.FilePath, out var file))
+            {
+                canonicalEvidence.Add(evidence!);
+                continue;
+            }
+
+            var sourceExcerpt = FindWhitespaceEquivalentExcerpt(file.Content, evidence.Excerpt);
+            canonicalEvidence.Add(sourceExcerpt is null ? evidence : evidence with { Excerpt = sourceExcerpt });
+        }
+
+        return result with { RepositoryEvidence = canonicalEvidence };
+    }
+
+    private static string? FindWhitespaceEquivalentExcerpt(string source, string excerpt)
+    {
+        var normalizedExcerpt = NormalizeWhitespace(excerpt);
+        if (normalizedExcerpt.Length == 0)
+        {
+            return null;
+        }
+
+        var normalizedSource = new System.Text.StringBuilder(source.Length);
+        var sourcePositions = new List<int>(source.Length);
+        var inWhitespace = false;
+        for (var index = 0; index < source.Length; index++)
+        {
+            var character = source[index];
+            if (char.IsWhiteSpace(character))
+            {
+                if (normalizedSource.Length > 0 && !inWhitespace)
+                {
+                    normalizedSource.Append(' ');
+                    sourcePositions.Add(index);
+                }
+
+                inWhitespace = true;
+                continue;
+            }
+
+            normalizedSource.Append(character);
+            sourcePositions.Add(index);
+            inWhitespace = false;
+        }
+
+        if (normalizedSource.Length > 0 && normalizedSource[^1] == ' ')
+        {
+            normalizedSource.Length--;
+            sourcePositions.RemoveAt(sourcePositions.Count - 1);
+        }
+
+        var matchIndex = normalizedSource.ToString().IndexOf(normalizedExcerpt, StringComparison.Ordinal);
+        if (matchIndex < 0)
+        {
+            return null;
+        }
+
+        var sourceStart = sourcePositions[matchIndex];
+        var sourceEnd = sourcePositions[matchIndex + normalizedExcerpt.Length - 1] + 1;
+        return source[sourceStart..sourceEnd];
+    }
+
+    private static string NormalizeWhitespace(string value)
+    {
+        var normalized = new System.Text.StringBuilder(value.Length);
+        var inWhitespace = false;
+        foreach (var character in value)
+        {
+            if (char.IsWhiteSpace(character))
+            {
+                if (normalized.Length > 0 && !inWhitespace)
+                {
+                    normalized.Append(' ');
+                }
+
+                inWhitespace = true;
+                continue;
+            }
+
+            normalized.Append(character);
+            inWhitespace = false;
+        }
+
+        return normalized.ToString().TrimEnd();
     }
 
     private static string CreatePrompt(
@@ -80,6 +215,8 @@ public sealed class ImpactAnalysisAgent
             Do not claim repository or symbol relationships unless the supplied evidence supports them.
 
             Return exactly one JSON object with these fields and no additional fields:
+            Include every listed property in every response. When a property is an array and there
+            are no findings or items, return an empty array [] rather than omitting the property.
             - ChangeSummary: concise summary; use "Unknown" if it cannot be established.
             - All impact findings are objects with ImpactType, Description, and Evidence.
               ImpactType is "Direct", "Indirect", or "Potential". ConfirmedImpact must be directly
