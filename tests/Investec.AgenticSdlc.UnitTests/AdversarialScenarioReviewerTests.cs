@@ -130,6 +130,67 @@ public class AdversarialScenarioReviewerTests
     }
 
     [Fact]
+    public void ParseAndValidate_NormalizesStringStateTransitionToReadableList()
+    {
+        var response = JsonNode.Parse(ValidReportJson)!.AsObject();
+        response["Transactions"]![0]!["StateTransitions"] = "Requested → debited → credited";
+
+        var report = AdversarialScenarioReviewer.ParseAndValidate(response.ToJsonString(), CreateInput());
+
+        Assert.Equal("Requested → debited → credited", Assert.Single(report.Transactions).StateTransitions.Single());
+    }
+
+    [Fact]
+    public void ParseAndValidate_PreservesStructuredStateTransitionAsJsonText()
+    {
+        var response = JsonNode.Parse(ValidReportJson)!.AsObject();
+        response["Transactions"]![0]!["StateTransitions"] = new JsonObject
+        {
+            ["From"] = "Requested",
+            ["To"] = "Debited"
+        };
+
+        var report = AdversarialScenarioReviewer.ParseAndValidate(response.ToJsonString(), CreateInput());
+
+        var transition = Assert.Single(Assert.Single(report.Transactions).StateTransitions);
+        Assert.Contains("Requested", transition, StringComparison.Ordinal);
+        Assert.Contains("Debited", transition, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ParseAndValidate_NormalizesStructuredAndScalarStringListFields()
+    {
+        var response = JsonNode.Parse(ValidReportJson)!.AsObject();
+        response["Transactions"]![0]!["SharedResources"] = new JsonObject
+        {
+            ["source"] = "Source account balance",
+            ["destination"] = "Destination account balance"
+        };
+        response["Transactions"]![0]!["Dependencies"] = "Ledger";
+
+        var report = AdversarialScenarioReviewer.ParseAndValidate(response.ToJsonString(), CreateInput());
+
+        var transaction = Assert.Single(report.Transactions);
+        Assert.Contains("Source account balance", transaction.SharedResources.Single(), StringComparison.Ordinal);
+        Assert.Equal("Ledger", transaction.Dependencies.Single());
+    }
+
+    [Fact]
+    public void CreateDemoFallbackReport_IsLabeledAndMarksUnassessedLenses()
+    {
+        var report = AdversarialScenarioReviewer.CreateDemoFallbackReport(CreateInput());
+
+        Assert.StartsWith("DEMO FALLBACK", report.Summary, StringComparison.Ordinal);
+        Assert.Contains("not model analysis", report.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(report.Findings);
+        Assert.All(report.LensCoverage.Where(item => item.Lens != AdversarialReviewLens.PartialFailuresAndRecovery),
+            item => Assert.Equal(AdversarialLensCoverageStatus.InsufficientEvidence, item.Status));
+        Assert.Contains(report.Transactions.Single().Evidence,
+            item => item.Kind == AdversarialEvidenceKind.DesignEvidence
+                && item.Reference == "ChangeDescription");
+    }
+
+    [Fact]
     public void ParseAndValidate_PreservesObservedPotentialAssumptionAndUnknownDistinctions()
     {
         var response = JsonNode.Parse(ValidReportJson)!.AsObject();

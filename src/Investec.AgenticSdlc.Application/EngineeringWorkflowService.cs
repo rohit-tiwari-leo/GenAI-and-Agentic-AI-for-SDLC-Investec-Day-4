@@ -68,6 +68,9 @@ public interface IWorkflowSessionArtifactStore
 {
     string SaveRequirementToImpactHandoff(RequirementToImpactHandoff handoff);
     RequirementToImpactHandoff ReadRequirementToImpactHandoff(string path);
+    string SaveAgentHandoff<T>(Guid sessionId, string workItemId, string fromAgent, string toAgent, T payload);
+    T ReadAgentHandoff<T>(string path);
+    string SaveAgentOutput<T>(Guid sessionId, string workItemId, string agentName, T result);
     string SaveImpactOutput(Guid sessionId, string workItemId, ImpactAnalysisResult result);
     string GetAgentLoopPath(Guid sessionId);
     void AppendAgentLoopEvent(Guid sessionId, WorkflowActivityEvent activity);
@@ -93,7 +96,9 @@ public sealed class InMemoryRequirementAnalysisOutputStore : IRequirementAnalysi
 
 public sealed class InMemoryWorkflowSessionArtifactStore : IWorkflowSessionArtifactStore
 {
+    private static readonly JsonSerializerOptions InMemoryJsonOptions = new() { WriteIndented = true };
     private readonly ConcurrentDictionary<string, RequirementToImpactHandoff> _handoffs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _agentHandoffs = new(StringComparer.Ordinal);
     public string SaveRequirementToImpactHandoff(RequirementToImpactHandoff handoff)
     {
         var path = $"In-memory handoff for session {handoff.SessionId:N}";
@@ -102,6 +107,18 @@ public sealed class InMemoryWorkflowSessionArtifactStore : IWorkflowSessionArtif
     }
     public RequirementToImpactHandoff ReadRequirementToImpactHandoff(string path)
         => _handoffs.TryGetValue(path, out var handoff) ? handoff : throw new FileNotFoundException("The requirement-to-impact handoff is missing.", path);
+    public string SaveAgentHandoff<T>(Guid sessionId, string workItemId, string fromAgent, string toAgent, T payload)
+    {
+        var path = $"In-memory {fromAgent} to {toAgent} handoff for session {sessionId:N}";
+        _agentHandoffs[path] = JsonSerializer.Serialize(payload, InMemoryJsonOptions);
+        return path;
+    }
+    public T ReadAgentHandoff<T>(string path)
+        => _agentHandoffs.TryGetValue(path, out var json)
+            ? JsonSerializer.Deserialize<T>(json, InMemoryJsonOptions) ?? throw new InvalidDataException("The in-memory handoff payload is empty.")
+            : throw new FileNotFoundException("The agent handoff is missing.", path);
+    public string SaveAgentOutput<T>(Guid sessionId, string workItemId, string agentName, T result)
+        => $"In-memory {agentName} output for session {sessionId:N}";
     public string SaveImpactOutput(Guid sessionId, string workItemId, ImpactAnalysisResult result)
         => $"In-memory Impact Analysis output for session {sessionId:N}";
     public string GetAgentLoopPath(Guid sessionId) => $"In-memory agent loop for session {sessionId:N}";
@@ -225,6 +242,8 @@ public sealed class EngineeringWorkflowService
     private readonly ConcurrentDictionary<Guid, WorkflowPreparation> _preparations = new();
     private readonly ConcurrentDictionary<Guid, RequirementExecutionResult> _requirementResults = new();
     private readonly ConcurrentDictionary<Guid, ImpactExecutionResult> _impactResults = new();
+    private readonly ConcurrentDictionary<Guid, EngineeringWorkflowCompletionResult> _continuationResults = new();
+    private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, string>> _artifactPaths = new();
     private readonly ConcurrentDictionary<Guid, ConcurrentQueue<WorkflowActivityEvent>> _activityLogs = new();
     private readonly ConcurrentDictionary<Guid, byte> _impactRunsInProgress = new();
     private readonly ConcurrentDictionary<Guid, byte> _continuationsInProgress = new();
@@ -259,8 +278,22 @@ public sealed class EngineeringWorkflowService
     public ImpactExecutionResult? GetImpactResult(Guid workflowInstanceId)
         => _impactResults.TryGetValue(workflowInstanceId, out var result) ? result : null;
 
+    public EngineeringWorkflowCompletionResult? GetContinuationResult(Guid workflowInstanceId)
+        => _continuationResults.TryGetValue(workflowInstanceId, out var result) ? result : null;
+
+    public IReadOnlyDictionary<string, string> GetArtifactPaths(Guid workflowInstanceId)
+        => _artifactPaths.TryGetValue(workflowInstanceId, out var paths)
+            ? new Dictionary<string, string>(paths, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
+
+    private void SetArtifactPath(Guid workflowInstanceId, string key, string path)
+        => _artifactPaths.GetOrAdd(workflowInstanceId, _ => new ConcurrentDictionary<string, string>(StringComparer.Ordinal))[key] = path;
+
     public IReadOnlyList<WorkflowActivityEvent> GetActivityLog(Guid workflowInstanceId)
         => _activityLogs.TryGetValue(workflowInstanceId, out var log) ? log.ToArray() : [];
+
+    private ConcurrentQueue<WorkflowActivityEvent> GetOrCreateActivityLog(Guid workflowInstanceId)
+        => _activityLogs.GetOrAdd(workflowInstanceId, _ => new ConcurrentQueue<WorkflowActivityEvent>());
 
     public async Task<EngineeringWorkflowPreparationResult> StartAsync(
         string workItemId,
@@ -322,6 +355,7 @@ public sealed class EngineeringWorkflowService
                 workItemId);
             var saveStarted = Stopwatch.GetTimestamp();
             var outputPath = await _outputStore.SaveAsync(workflow.InstanceId, workItem, requirement, cancellationToken);
+            SetArtifactPath(workflow.InstanceId, "Requirement Analysis output", outputPath);
             Log(workflow.InstanceId, activityLog, "Output", $"Validated requirement result saved to {outputPath}.",
                 (long)Stopwatch.GetElapsedTime(saveStarted).TotalMilliseconds);
             _requirementResults[workflow.InstanceId] = new RequirementExecutionResult(workItem, requirement, outputPath);
@@ -404,6 +438,7 @@ public sealed class EngineeringWorkflowService
                 RequirementOutputPath: requirementResult.OutputPath,
                 RequirementAnalysis: requirementResult.Requirement);
             var handoffPath = _sessionArtifacts.SaveRequirementToImpactHandoff(handoff);
+            SetArtifactPath(workflowInstanceId, "Requirement → Impact handoff", handoffPath);
             Log(workflowInstanceId, activityLog, "Agent handoff", $"Saved Requirement Analysis → Impact Analysis handoff to {handoffPath}.");
 
             // Read the persisted artifact back and use that exact payload as the next agent's requirement input.
@@ -431,6 +466,7 @@ public sealed class EngineeringWorkflowService
                 SerializeForValidation(impact), handoffRequirement, context.RepositoryFiles, context.DependencyMetadata);
 
             var outputPath = _sessionArtifacts.SaveImpactOutput(workflowInstanceId, workflow.WorkItemId, impact);
+            SetArtifactPath(workflowInstanceId, "Impact Analysis output", outputPath);
             Log(workflowInstanceId, activityLog, "Output", $"Validated Impact Analysis result saved to {outputPath}.");
             var loopPath = _sessionArtifacts.GetAgentLoopPath(workflowInstanceId);
             _stateMachine.Transition(workflowInstanceId, EngineeringWorkflowState.ImpactAnalysed,
@@ -438,8 +474,10 @@ public sealed class EngineeringWorkflowService
             _stateMachine.Transition(workflowInstanceId, EngineeringWorkflowState.AwaitingSpecificationApproval,
                 WorkflowAgent, "Impact Analysis is complete. Review both agent outputs and the handoff artifacts.");
 
-            var result = new ImpactExecutionResult(requirementResult, impact, handoffPath, outputPath, loopPath);
+            var result = new ImpactExecutionResult(requirementResult, impact, handoffPath, outputPath, loopPath, context);
             _impactResults[workflowInstanceId] = result;
+            _preparations[workflowInstanceId] = new WorkflowPreparation(
+                requirementResult.WorkItem, requirementResult.Requirement, impact, context);
             Log(workflowInstanceId, activityLog, "Orchestrator", "Two-agent session is ready for human review.");
             return result;
         }
@@ -534,6 +572,16 @@ public sealed class EngineeringWorkflowService
 
             cancellationToken.ThrowIfCancellationRequested();
             var developerInput = CreateDeveloperInput(preparation);
+            var developerHandoffPath = _sessionArtifacts.SaveAgentHandoff(
+                workflowInstanceId, workflow.WorkItemId, "Impact Analysis", "Developer", developerInput);
+            SetArtifactPath(workflowInstanceId, "Impact → Developer handoff", developerHandoffPath);
+            developerInput = _sessionArtifacts.ReadAgentHandoff<DeveloperAgentInput>(developerHandoffPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Agent handoff",
+                $"Reloaded the persisted Impact → Developer handoff from {developerHandoffPath}.");
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Developer",
+                "Agent started from the reviewed requirement, impact analysis, and approved repository context.");
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Azure AI Foundry",
+                "Sending the persisted handoff to the Developer Agent.");
             var proposal = RequireResult(
                 await _agents.CreateImplementationProposalAsync(developerInput, cancellationToken),
                 "Developer agent returned no implementation proposal.");
@@ -545,11 +593,73 @@ public sealed class EngineeringWorkflowService
                 throw new InvalidDataException("Developer agent returned an empty implementation proposal.");
             }
 
+            var developerOutputPath = _sessionArtifacts.SaveAgentOutput(
+                workflowInstanceId, workflow.WorkItemId, "Developer", proposal);
+            SetArtifactPath(workflowInstanceId, "Developer output", developerOutputPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Output",
+                $"Validated Developer proposal saved to {developerOutputPath}.");
+
             workflow = _stateMachine.Transition(
                 workflowInstanceId,
                 EngineeringWorkflowState.ImplementationProposed,
                 WorkflowAgent,
                 "Bounded implementation proposal completed and validated.");
+
+            step = "conventional code review";
+            var codeReviewInput = CreateCodeReviewInput(preparation, proposal);
+            var codeReviewHandoffPath = _sessionArtifacts.SaveAgentHandoff(
+                workflowInstanceId, workflow.WorkItemId, "Developer", "Code Review", codeReviewInput);
+            SetArtifactPath(workflowInstanceId, "Developer → Code Review handoff", codeReviewHandoffPath);
+            codeReviewInput = _sessionArtifacts.ReadAgentHandoff<ConventionalCodeReviewInput>(codeReviewHandoffPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Agent handoff",
+                $"Reloaded the persisted Developer → Code Review handoff from {codeReviewHandoffPath}.");
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Code Review",
+                "Agent started to review the proposed diff and related source files.");
+            var codeReview = RequireResult(
+                await _agents.ReviewCodeAsync(codeReviewInput, cancellationToken),
+                "Conventional code review returned no result.");
+            codeReview = ConventionalCodeReviewAgent.ParseAndValidate(
+                SerializeForValidation(codeReview),
+                codeReviewInput);
+            if (codeReview.Summary.StartsWith("DEMO FALLBACK", StringComparison.Ordinal))
+            {
+                Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Code Review",
+                    "Foundry output did not pass the demo schema or evidence checks; a clearly labeled synthetic demo report is being saved.");
+            }
+
+            var codeReviewOutputPath = _sessionArtifacts.SaveAgentOutput(
+                workflowInstanceId, workflow.WorkItemId, "code-review", codeReview);
+            SetArtifactPath(workflowInstanceId, "Code Review output", codeReviewOutputPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Output",
+                $"Validated Code Review report saved to {codeReviewOutputPath}.");
+
+            step = "adversarial scenario review";
+            var scenarioInput = CreateScenarioReviewInput(preparation, proposal);
+            var scenarioHandoffPath = _sessionArtifacts.SaveAgentHandoff(
+                workflowInstanceId, workflow.WorkItemId, "Developer", "Adversarial Review", scenarioInput);
+            SetArtifactPath(workflowInstanceId, "Developer → Adversarial Review handoff", scenarioHandoffPath);
+            scenarioInput = _sessionArtifacts.ReadAgentHandoff<AdversarialScenarioReviewInput>(scenarioHandoffPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Agent handoff",
+                $"Reloaded the persisted Developer → Adversarial Review handoff from {scenarioHandoffPath}.");
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Adversarial Review",
+                "Agent started to examine races, failures, retries, and edge cases.");
+            var scenarioReview = RequireResult(
+                await _agents.ReviewScenariosAsync(scenarioInput, cancellationToken),
+                "Adversarial scenario review returned no result.");
+            scenarioReview = AdversarialScenarioReviewer.ParseAndValidate(
+                SerializeForValidation(scenarioReview),
+                scenarioInput);
+            if (scenarioReview.Summary.StartsWith("DEMO FALLBACK", StringComparison.Ordinal))
+            {
+                Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Adversarial Review",
+                    "Foundry output did not pass the demo schema or evidence checks; a clearly labeled synthetic demo report is being saved.");
+            }
+
+            var scenarioOutputPath = _sessionArtifacts.SaveAgentOutput(
+                workflowInstanceId, workflow.WorkItemId, "adversarial-review", scenarioReview);
+            SetArtifactPath(workflowInstanceId, "Adversarial Review output", scenarioOutputPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Output",
+                $"Validated Adversarial Review report saved to {scenarioOutputPath}.");
 
             step = "configured build and test run";
             var testRequest = new EngineeringWorkflowTestRunRequest(
@@ -557,42 +667,44 @@ public sealed class EngineeringWorkflowService
                 preparation.Context.ApprovedWorkspaceRoot,
                 Array.AsReadOnly(preparation.Context.ConfiguredTestCommands.ToArray()),
                 Array.AsReadOnly(proposal.ProposedFileChanges.ToArray()));
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Tests",
+                "Running the configured local build and test commands. The Developer Agent proposal remains a proposal and is not applied to source files.");
             var testRun = RequireResult(
                 await _testRunner.RunConfiguredChecksAsync(testRequest, cancellationToken),
                 "The configured test runner returned no result.");
             ValidateTestRun(testRun, testRequest.ConfiguredCommands);
+            var testOutputPath = _sessionArtifacts.SaveAgentOutput(
+                workflowInstanceId, workflow.WorkItemId, "configured-tests", testRun);
+            SetArtifactPath(workflowInstanceId, "Build and test output", testOutputPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Output",
+                $"Configured build and test evidence saved to {testOutputPath}.");
             workflow = _stateMachine.Transition(
                 workflowInstanceId,
                 EngineeringWorkflowState.BuildAndTestsCompleted,
                 WorkflowSystem,
                 "Configured build and test commands completed successfully.");
 
-            step = "conventional code review";
-            var codeReviewInput = CreateCodeReviewInput(preparation, proposal);
-            var codeReview = RequireResult(
-                await _agents.ReviewCodeAsync(codeReviewInput, cancellationToken),
-                "Conventional code review returned no result.");
-            codeReview = ConventionalCodeReviewAgent.ParseAndValidate(
-                SerializeForValidation(codeReview),
-                codeReviewInput);
-
-            step = "adversarial scenario review";
-            var scenarioInput = CreateScenarioReviewInput(preparation, proposal);
-            var scenarioReview = RequireResult(
-                await _agents.ReviewScenariosAsync(scenarioInput, cancellationToken),
-                "Adversarial scenario review returned no result.");
-            scenarioReview = AdversarialScenarioReviewer.ParseAndValidate(
-                SerializeForValidation(scenarioReview),
-                scenarioInput);
-
             step = "secure development review";
             var securityInput = CreateSecurityReviewInput(preparation, proposal, testRun);
+            var securityHandoffPath = _sessionArtifacts.SaveAgentHandoff(
+                workflowInstanceId, workflow.WorkItemId, "Developer", "Security Review", securityInput);
+            SetArtifactPath(workflowInstanceId, "Developer → Security Review handoff", securityHandoffPath);
+            securityInput = _sessionArtifacts.ReadAgentHandoff<SecureDevelopmentReviewInput>(securityHandoffPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Agent handoff",
+                $"Reloaded the persisted Developer → Security Review handoff from {securityHandoffPath}.");
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Security Review",
+                "Agent started to assess the proposal, repository context, and configured test evidence.");
             var securityReview = RequireResult(
                 await _agents.ReviewSecurityAsync(securityInput, cancellationToken),
                 "Secure development review returned no result.");
             securityReview = SecureDevelopmentReviewAgent.ParseAndValidate(
                 SerializeForValidation(securityReview),
                 securityInput);
+            var securityOutputPath = _sessionArtifacts.SaveAgentOutput(
+                workflowInstanceId, workflow.WorkItemId, "security-review", securityReview);
+            SetArtifactPath(workflowInstanceId, "Security Review output", securityOutputPath);
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Output",
+                $"Validated Security Review report saved to {securityOutputPath}.");
 
             workflow = _stateMachine.Transition(
                 workflowInstanceId,
@@ -605,11 +717,15 @@ public sealed class EngineeringWorkflowService
                 WorkflowAgent,
                 "Complete, separate review reports are ready for human delivery approval.");
 
-            return new EngineeringWorkflowCompletionResult(
+            var completion = new EngineeringWorkflowCompletionResult(
                 workflow,
                 proposal,
                 testRun,
                 new EngineeringWorkflowReviewBundle(codeReview, scenarioReview, securityReview));
+            _continuationResults[workflowInstanceId] = completion;
+            Log(workflowInstanceId, GetOrCreateActivityLog(workflowInstanceId), "Orchestrator",
+                "Developer, Code Review, Adversarial Review, configured checks, and Security Review are complete. Human delivery approval is required.");
+            return completion;
         }
         catch (Exception failure)
         {
@@ -965,7 +1081,8 @@ public sealed record ImpactExecutionResult(
     ImpactAnalysisResult Impact,
     string HandoffPath,
     string OutputPath,
-    string AgentLoopPath);
+    string AgentLoopPath,
+    EngineeringWorkflowRepositoryContext Context);
 
 public sealed record EngineeringWorkflowReviewBundle(
     ConventionalCodeReviewReport ConventionalCodeReview,

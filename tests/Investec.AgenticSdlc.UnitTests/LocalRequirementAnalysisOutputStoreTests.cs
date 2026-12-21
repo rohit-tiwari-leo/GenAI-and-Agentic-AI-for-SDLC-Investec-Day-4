@@ -79,6 +79,11 @@ public class LocalRequirementAnalysisOutputStoreTests
 
             var handoffPath = store.SaveRequirementToImpactHandoff(handoff);
             var loaded = store.ReadRequirementToImpactHandoff(handoffPath);
+            var developerHandoffPath = store.SaveAgentHandoff(sessionId, "42", "Impact Analysis", "Developer",
+                new List<string> { "Build a sample preference rule." });
+            var developerHandoff = store.ReadAgentHandoff<List<string>>(developerHandoffPath);
+            var developerOutputPath = store.SaveAgentOutput(sessionId, "42", "Developer",
+                new Dictionary<string, string> { ["sampleFile"] = "DemoPreferenceChannel.cs" });
             var impactPath = store.SaveImpactOutput(sessionId, "42", new ImpactAnalysisResult
             {
                 ChangeSummary = "Preference persistence change", ConfirmedImpact = [], PotentialImpact = [],
@@ -99,8 +104,12 @@ public class LocalRequirementAnalysisOutputStoreTests
                 loaded.RequirementAnalysis.AcceptanceCriteria[0].Description);
             Assert.True(File.Exists(requirementPath));
             Assert.True(File.Exists(handoffPath));
+            Assert.True(File.Exists(developerHandoffPath));
+            Assert.True(File.Exists(developerOutputPath));
             Assert.True(File.Exists(impactPath));
             Assert.Contains("handoff", await File.ReadAllTextAsync(loopPath));
+            Assert.Contains("impact-analysis-to-developer", developerHandoffPath, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("Build a sample preference rule.", developerHandoff.Single());
             Assert.Contains(sessionId.ToString("N"), requirementPath, StringComparison.OrdinalIgnoreCase);
         }
         finally

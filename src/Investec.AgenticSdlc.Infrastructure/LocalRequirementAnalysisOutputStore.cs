@@ -62,6 +62,41 @@ public sealed class LocalRequirementAnalysisOutputStore(string outputDirectory) 
         return payload;
     }
 
+    public string SaveAgentHandoff<T>(Guid sessionId, string workItemId, string fromAgent, string toAgent, T payload)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workItemId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fromAgent);
+        ArgumentException.ThrowIfNullOrWhiteSpace(toAgent);
+        ArgumentNullException.ThrowIfNull(payload);
+        var route = $"{ToArtifactName(fromAgent)}-to-{ToArtifactName(toAgent)}";
+        var directory = Path.Combine(GetSessionDirectory(sessionId), "handoffs", route);
+        Directory.CreateDirectory(directory);
+        var finalPath = Path.Combine(directory, "handoff.json");
+        WriteJsonAtomically(finalPath, new AgentHandoff<T>(
+            1, sessionId, workItemId, DateTimeOffset.UtcNow, fromAgent, toAgent, payload));
+        return finalPath;
+    }
+
+    public T ReadAgentHandoff<T>(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var handoff = JsonSerializer.Deserialize<AgentHandoff<T>>(File.ReadAllText(path), JsonOptions)
+            ?? throw new InvalidDataException("The agent handoff file did not contain a JSON object.");
+        return handoff.Payload ?? throw new InvalidDataException("The agent handoff file did not contain its payload.");
+    }
+
+    public string SaveAgentOutput<T>(Guid sessionId, string workItemId, string agentName, T result)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workItemId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentName);
+        ArgumentNullException.ThrowIfNull(result);
+        var directory = Path.Combine(GetSessionDirectory(sessionId), "agents", ToArtifactName(agentName));
+        Directory.CreateDirectory(directory);
+        var finalPath = Path.Combine(directory, "output.json");
+        WriteJsonAtomically(finalPath, new AgentOutput<T>(DateTimeOffset.UtcNow, sessionId, workItemId, agentName, result));
+        return finalPath;
+    }
+
     public string SaveImpactOutput(Guid sessionId, string workItemId, ImpactAnalysisResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
@@ -91,6 +126,15 @@ public sealed class LocalRequirementAnalysisOutputStore(string outputDirectory) 
         return Path.Combine(_outputDirectory, sessionId.ToString("N"));
     }
 
+    private static string ToArtifactName(string value)
+    {
+        var result = new string(value.Trim().ToLowerInvariant()
+            .Select(character => char.IsLetterOrDigit(character) ? character : '-')
+            .ToArray());
+        while (result.Contains("--", StringComparison.Ordinal)) result = result.Replace("--", "-", StringComparison.Ordinal);
+        return result.Trim('-');
+    }
+
     private static void WriteJsonAtomically<T>(string finalPath, T payload)
     {
         var temporaryPath = finalPath + ".tmp";
@@ -117,4 +161,20 @@ public sealed class LocalRequirementAnalysisOutputStore(string outputDirectory) 
         Guid SessionId,
         string WorkItemId,
         ImpactAnalysisResult ImpactAnalysis);
+
+    private sealed record AgentHandoff<T>(
+        int SchemaVersion,
+        Guid SessionId,
+        string WorkItemId,
+        DateTimeOffset CreatedAtUtc,
+        string FromAgent,
+        string ToAgent,
+        T Payload);
+
+    private sealed record AgentOutput<T>(
+        DateTimeOffset GeneratedAtUtc,
+        Guid SessionId,
+        string WorkItemId,
+        string AgentName,
+        T Result);
 }

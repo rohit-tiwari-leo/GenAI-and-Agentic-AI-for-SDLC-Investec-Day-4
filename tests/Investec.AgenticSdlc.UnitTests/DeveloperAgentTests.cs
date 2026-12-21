@@ -52,6 +52,31 @@ public class DeveloperAgentTests
     }
 
     [Fact]
+    public void ParseAndValidate_FillsMissingTaskPathOnlyForAnUnambiguousSingleFileScope()
+    {
+        const string samplePath = "src/Investec.AgenticSdlc.Domain/DemoPreferenceChannel.cs";
+        var input = CreateInput() with
+        {
+            ApprovedTaskScope = $"Update {samplePath} only.",
+            ApprovedFilePaths = [samplePath]
+        };
+        var response = JsonNode.Parse(ValidProposalJson)!.AsObject();
+        response["ImplementationTasks"]![0]!["FilePaths"] = new JsonArray();
+        response["FilesExpectedToChange"] = new JsonArray(samplePath);
+        response["ProposedFileChanges"] = new JsonArray(new JsonObject
+        {
+            ["FilePath"] = samplePath,
+            ["ChangeType"] = "Modify",
+            ["PatchBody"] = "@@ -1 +1 @@\n- old\n+ new"
+        });
+
+        var proposal = DeveloperAgent.ParseAndValidate(response.ToJsonString(), input);
+
+        Assert.Equal(new[] { samplePath }, proposal.ImplementationTasks.Single().FilePaths);
+        Assert.Equal(new[] { samplePath }, proposal.FilesExpectedToChange);
+    }
+
+    [Fact]
     public void ParseAndValidate_RejectsMissingRequiredField()
     {
         var response = JsonNode.Parse(ValidProposalJson)!.AsObject();

@@ -48,6 +48,7 @@ public sealed class DeveloperAgent
         var proposal = JsonSerializer.Deserialize<DeveloperAgentProposal>(responseJson, JsonOptions)
             ?? throw new JsonException("The agent response must be a JSON object.");
 
+        proposal = CompleteUnambiguousSingleFileTaskPaths(proposal, input);
         ValidateProposal(proposal, input);
         return proposal;
     }
@@ -85,7 +86,9 @@ public sealed class DeveloperAgent
             do not repeat it in the proposal.
 
             Return exactly one JSON object with these fields and no additional fields:
-            - ImplementationTasks: objects with Description and relative FilePaths.
+            - ImplementationTasks: objects with Description and non-empty relative FilePaths. Every task
+              must name each file it changes, and those paths must be included in both
+              FilesExpectedToChange and ApprovedFilePaths.
             - FilesExpectedToChange: relative paths that are also present in ProposedFileChanges.
             - ProposedFileChanges: objects with FilePath, ChangeType ("Create" or "Modify"), and
               PatchBody containing only the diff hunks for that one file.
@@ -97,6 +100,39 @@ public sealed class DeveloperAgent
             Approved development context (JSON):
             {context}
             """;
+    }
+
+    private static DeveloperAgentProposal CompleteUnambiguousSingleFileTaskPaths(
+        DeveloperAgentProposal proposal,
+        DeveloperAgentInput input)
+    {
+        // In the demo's one-file allowlist, a task with an empty path list has only one
+        // possible target. Fill that unambiguous reference before applying the normal strict
+        // validation. Multi-file scopes and mismatched expected paths are never inferred.
+        if (proposal.ImplementationTasks is null || proposal.FilesExpectedToChange is null)
+        {
+            return proposal;
+        }
+
+        var approvedPaths = NormalizeAndValidatePaths(input.ApprovedFilePaths, nameof(input.ApprovedFilePaths));
+        var expectedPaths = NormalizeAndValidatePaths(
+            proposal.FilesExpectedToChange,
+            nameof(proposal.FilesExpectedToChange));
+        if (approvedPaths.Count != 1 || expectedPaths.Count != 1 || !approvedPaths.SetEquals(expectedPaths))
+        {
+            return proposal;
+        }
+
+        var soleExpectedPath = expectedPaths.Single();
+        var tasks = new List<DeveloperImplementationTask>(proposal.ImplementationTasks.Count);
+        foreach (var task in proposal.ImplementationTasks)
+        {
+            tasks.Add(task is not null && (task.FilePaths is null || task.FilePaths.Count == 0)
+                ? task with { FilePaths = [soleExpectedPath] }
+                : task!);
+        }
+
+        return proposal with { ImplementationTasks = tasks };
     }
 
     private static void ValidateInput(DeveloperAgentInput input)
