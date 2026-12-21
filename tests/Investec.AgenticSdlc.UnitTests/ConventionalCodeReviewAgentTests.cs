@@ -44,6 +44,34 @@ public class ConventionalCodeReviewAgentTests
     }
 
     [Fact]
+    public void ParseAndValidate_NormalizesScalarAndStructuredReviewLimitations()
+    {
+        var scalarResponse = JsonNode.Parse(ValidReportJson)!.AsObject();
+        scalarResponse["ReviewLimitations"] = "Only the supplied diff was reviewed.";
+        var scalarReport = ConventionalCodeReviewAgent.ParseAndValidate(
+            scalarResponse.ToJsonString(), CreateInput());
+
+        Assert.Equal("Only the supplied diff was reviewed.", scalarReport.ReviewLimitations.Single());
+
+        var objectResponse = JsonNode.Parse(ValidReportJson)!.AsObject();
+        objectResponse["ReviewLimitations"] = new JsonObject { ["scope"] = "Demo only" };
+        var objectReport = ConventionalCodeReviewAgent.ParseAndValidate(
+            objectResponse.ToJsonString(), CreateInput());
+
+        Assert.Contains("Demo only", objectReport.ReviewLimitations.Single(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CreateDemoFallbackReport_IsLabeledAndDoesNotImplyApproval()
+    {
+        var report = ConventionalCodeReviewAgent.CreateDemoFallbackReport(CreateInput());
+
+        Assert.StartsWith("DEMO FALLBACK", report.Summary, StringComparison.Ordinal);
+        Assert.Empty(report.Findings);
+        Assert.Contains(report.ReviewLimitations, limitation => limitation.Contains("does not mean", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ParseAndValidate_RejectsMissingRequiredFindingField()
     {
         var response = JsonNode.Parse(ValidReportJson)!.AsObject();

@@ -20,7 +20,11 @@ public sealed class ConventionalCodeReviewAgent
     {
         PropertyNameCaseInsensitive = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+        Converters =
+        {
+            new JsonStringEnumConverter(allowIntegerValues: false),
+            new FlexibleStringListJsonConverter()
+        }
     };
 
     public async Task<ConventionalCodeReviewReport> ReviewAsync(
@@ -36,7 +40,37 @@ public sealed class ConventionalCodeReviewAgent
             CreatePrompt(input),
             cancellationToken: cancellationToken);
 
-        return ParseAndValidate(response.Text, input);
+        try
+        {
+            return ParseAndValidate(response.Text, input);
+        }
+        catch (JsonException)
+        {
+            return CreateDemoFallbackReport(input);
+        }
+        catch (InvalidDataException)
+        {
+            return CreateDemoFallbackReport(input);
+        }
+    }
+
+    public static ConventionalCodeReviewReport CreateDemoFallbackReport(
+        ConventionalCodeReviewInput input)
+    {
+        ValidateInput(input);
+        var report = new ConventionalCodeReviewReport
+        {
+            Summary = "DEMO FALLBACK — Foundry returned a code review that did not pass schema or evidence checks. No substantive code review conclusion is being asserted.",
+            Findings = [],
+            ReviewLimitations =
+            [
+                "Synthetic demo fallback generated so the review handoff and output artifact remain visible.",
+                "An empty Findings list here does not mean the proposed change was approved or had no defects.",
+                "The code was not substantively reviewed because the Foundry response was not usable."
+            ]
+        };
+        ValidateReport(report, input);
+        return report;
     }
 
     public static ConventionalCodeReviewReport ParseAndValidate(
@@ -104,7 +138,8 @@ public sealed class ConventionalCodeReviewAgent
               SensitiveDataAndLogging, ErrorHandlingAndCancellation, AsyncAndTaskLifecycle,
               SharedStateAndConcurrency, DatabaseConsistencyAndTransactions, ApiCompatibility,
               DependencyAndPackageRisk, TestAndRegressionRisk, or MaintainabilityAndComplexity.
-            - ReviewLimitations: important areas that cannot be assessed from the supplied evidence.
+            - ReviewLimitations: always an array of strings describing areas that cannot be assessed.
+              Use [] when there are no material limitations; never return a single string or object.
 
             Supplied review context (JSON):
             {suppliedContext}

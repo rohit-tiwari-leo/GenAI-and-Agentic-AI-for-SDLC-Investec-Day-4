@@ -139,6 +139,29 @@ public class EngineeringWorkflowServiceTests
         Assert.Equal(2, fixture.Events.Count(item => item == "impact"));
     }
 
+    [Fact]
+    public async Task ContinueAfterSpecificationApproval_RunsAndPersistsTheRemainingAgentSequence()
+    {
+        var fixture = CreateFixture();
+        var preparation = await fixture.Service.StartAsync("WI-200");
+        await fixture.Service.StartImpactAnalysisAsync(preparation.Workflow.InstanceId);
+        fixture.Service.RecordSpecificationApproval(preparation.Workflow.InstanceId, Human, "Approve the reviewed specification.");
+
+        var result = await fixture.Service.ContinueAfterSpecificationApprovalAsync(preparation.Workflow.InstanceId);
+
+        Assert.Equal(
+            ["work-item", "requirement", "context", "impact", "developer", "code-review", "scenario-review", "test-runner", "security-review"],
+            fixture.Events);
+        Assert.Equal(EngineeringWorkflowState.AwaitingDeliveryApproval, result.Workflow.CurrentState);
+        Assert.Equal(result, fixture.Service.GetContinuationResult(preparation.Workflow.InstanceId));
+        var artifactPaths = fixture.Service.GetArtifactPaths(preparation.Workflow.InstanceId);
+        Assert.Contains("Impact → Developer handoff", artifactPaths.Keys);
+        Assert.Contains("Developer output", artifactPaths.Keys);
+        Assert.Contains("Developer → Code Review handoff", artifactPaths.Keys);
+        Assert.Contains("Adversarial Review output", artifactPaths.Keys);
+        Assert.Contains("Security Review output", artifactPaths.Keys);
+    }
+
     private static WorkflowFixture CreateFixture()
     {
         var events = new List<string>();
